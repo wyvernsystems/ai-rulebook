@@ -5,8 +5,6 @@ alwaysApply: true
 
 # Git
 
-- Don't commit, push, or create branches unless asked.
-- Never force-push, rebase, amend, or reset away pushed history unless the user names that operation.
-- Inspect the working tree before editing. Preserve changes you did not make.
-- When committing, stage only your changes (the task and its **Also fixed** items), using selective hunks in files with unrelated edits. Never `git add -A` blindly.
-- Inspect the staged diff before committing. Write an imperative subject line and a body that says why.
+- Inspect the working tree and preserve others' changes.
+- Require explicit permission to branch, commit, push or rewrite history.
+- Stage only intended changes and inspect the staged diff before committing.

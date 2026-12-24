@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-23
+
+### Added
+
+- Choose Minimal, Balanced or Strict from the sidebar. View estimated
+  instruction size and use **Edit project context** for persistent notes.
+- The Development performance rule covers dependency growth, incremental compilation, linking
+  and test cost. Strict adds dependency checks, requirements and reporting
+  alongside Markdown conventions.
+
+### Changed
+
+- New installs use Balanced. **Install / update rule pack** keeps existing
+  toggles. The sidebar now opens project notes directly.
+- Reviews report findings by default. Fixing, committing and pushing each
+  require a request.
+
+### Removed
+
+- Token-efficient and fast parallel agent modes. The next pack
+  update, preset change, toggle or removal clears their managed blocks.
+
+### Fixed
+
+- Rule updates preserve fenced examples of managed blocks and reject damaged mode markers before writing.
+
 ## [4.5.0] - 2026-11-12
 
 ### Changed

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 export const state = {
   configuration: new Map(),
   installedExtensions: new Set(),
@@ -79,8 +81,8 @@ export class Position {
 
 export class Range {
   constructor(startLine, startCharacter, endLine, endCharacter) {
-    this.start = new Position(startLine, startCharacter);
-    this.end = new Position(endLine, endCharacter);
+    this.start = startLine instanceof Position ? startLine : new Position(startLine, startCharacter);
+    this.end = startLine instanceof Position ? startCharacter : new Position(endLine, endCharacter);
   }
 }
 
@@ -216,7 +218,16 @@ export const workspace = {
   },
 
   async openTextDocument(fsPath) {
-    const document = { uri: Uri.file(fsPath), fileName: fsPath };
+    const text = await readFile(fsPath, "utf8");
+    const document = {
+      uri: Uri.file(fsPath),
+      fileName: fsPath,
+      getText: () => text,
+      positionAt(offset) {
+        const lines = text.slice(0, offset).split("\n");
+        return new Position(lines.length - 1, lines.at(-1).length);
+      },
+    };
     state.openedDocuments.push(document);
     return document;
   },

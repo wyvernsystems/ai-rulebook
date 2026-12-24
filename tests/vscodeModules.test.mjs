@@ -30,9 +30,6 @@ const sidebarTreeView = await import("../out/sidebarTreeView.js");
 const rulesOperations = await import("../out/rulesOperations.js");
 const agentsMd = await import("../out/agentsMd.js");
 const claudeMd = await import("../out/claudeMd.js");
-const subagentMode = await import("../out/subagentMode.js");
-const parallelMode = await import("../out/parallelMode.js");
-const agentModes = await import("../out/agentModes.js");
 const extension = await import("../out/extension.js");
 
 Module._load = originalModuleLoad;
@@ -40,15 +37,21 @@ Module._load = originalModuleLoad;
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bundleDir = path.join(repoRoot, "bundled", "ai-rules");
 const RULE_FILES = [
+  "build.mdc",
   "code.mdc",
+  "dependencies.mdc",
   "docs.mdc",
   "git.mdc",
   "markdown.mdc",
+  "reporting.mdc",
+  "requirements.mdc",
   "review.mdc",
   "scope.mdc",
   "tests.mdc",
 ];
-const SAMPLE_RULE = RULE_FILES[0];
+const SAMPLE_RULE = "code.mdc";
+const MINIMAL = ["code", "git", "scope", "tests"];
+const BALANCED = ["build", "code", "docs", "git", "review", "scope", "tests"];
 
 beforeEach(() => {
   resetVscodeMock();
@@ -163,15 +166,17 @@ describe("RuleStatusDecorationProvider", () => {
 });
 
 describe("RulesTreeProvider", () => {
-  test("UI-1: getChildren lists every topic rule", async () => {
+  test("UI-1, UI-11: getChildren lists every topic rule", async () => {
     workspace.workspaceFolders = [{ uri: Uri.file("/workspace") }];
     const provider = new sidebarTreeView.RulesTreeProvider(RULE_FILES);
 
     const rules = await provider.getChildren();
     assert.deepEqual(
       rules,
-      [...RULE_FILES.map((ruleFile) => ({ kind: "rule", ruleFile })), { kind: "mode" }]
+      [...RULE_FILES.map((ruleFile) => ({ kind: "rule", ruleFile })), { kind: "preset" }, { kind: "context" }]
     );
+    const contextRow = await provider.getTreeItem({ kind: "context" });
+    assert.equal(contextRow.command.command, "aiRules.editProjectContext");
     assert.deepEqual(await provider.getChildren(rules[0]), []);
   });
 
@@ -189,11 +194,14 @@ describe("RulesTreeProvider", () => {
     assert.equal(item.resourceUri.scheme, "ai-rules-status");
     assert.equal(item.resourceUri.path, `/on/${SAMPLE_RULE}`);
     assert.deepEqual(item.command.arguments, [SAMPLE_RULE]);
+    const rule = agentsMd.parseAgentsMd(await readAgentsMd(root)).rules.find((rule) => rule.id === "code");
+    assert.ok(item.tooltip.includes("Approximate rule tokens: " + Math.ceil(rule.body.length / 4)));
 
     const off = await provider.getTreeItem({ kind: "rule", ruleFile: "git.mdc" });
     assert.equal(off.description, "Disabled");
     assert.equal(off.checkboxState, TreeItemCheckboxState.Unchecked);
     assert.equal(off.resourceUri.path, "/off/git.mdc");
+    assert.doesNotMatch(off.tooltip, /Approximate rule tokens/);
   });
 
   test("UI-1: getTreeItem reports a rule as off when no workspace is open", async () => {
@@ -404,14 +412,14 @@ describe("extension activation", () => {
     assert.ok(text.startsWith("# My project\n\nUse tabs.\n\n" + agentsMd.AGENTS_MD_BLOCK_START));
     assert.ok(text.includes("`npm test`"), "test command detected from package.json");
     for (const ruleFile of RULE_FILES) {
-      assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, ruleFile), true, ruleFile);
+      assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, ruleFile), BALANCED.includes(ruleFile.slice(0, -4)), ruleFile);
     }
     assert.equal(await fs.readFile(claudeMd.claudeMdPath(root), "utf8"), "@AGENTS.md\n");
     assert.equal(await rulesOperations.pathExists(path.join(root, ".gitignore")), false);
     assert.equal(await rulesOperations.pathExists(path.join(root, ".cursor")), false);
     assert.ok(state.informationMessages.some((message) => /AGENTS\.md/.test(message)));
     assert.ok(state.outputChannels[0].lines.some((line) => line === `active\t${SAMPLE_RULE}`));
-    assert.match(state.statusBarItems[0].text, /AI 7\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 7\/11/);
   });
 
   test("AUTO-2: activate installs on a Cursor host even without agent files", async (t) => {
@@ -484,7 +492,7 @@ describe("extension activation", () => {
     await extension.activate(context);
 
     assert.equal(await readAgentsMd(root), before);
-    assert.match(state.statusBarItems[0].text, /AI 6\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 6\/11/);
     assert.equal(await rulesOperations.pathExists(claudeMd.claudeMdPath(root)), false);
   });
 
@@ -539,7 +547,7 @@ describe("install command", () => {
       state.informationMessages.some((message) => /2 folders/.test(message)),
       state.informationMessages.join(" | ")
     );
-    assert.match(state.statusBarItems[0].text, /AI 7\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 7\/11/);
   });
 
   test("PACK-10: installWorkspace leaves .gitignore alone, whether or not it exists", async (t) => {
@@ -571,6 +579,91 @@ describe("install command", () => {
   });
 });
 
+describe("rule presets and project context", () => {
+  test("UI-10: applying presets targets the first folder and preserves project text", async (t) => {
+    const [root, other] = await tempWorkspaces(t, 2);
+    await writeFile(agentsMd.agentsMdPath(root), "# My project\n");
+    await installPack(root);
+    await installPack(other);
+    const otherBefore = await readAgentsMd(other);
+    const before = await readAgentsMd(root);
+    await activateIn([root, other]);
+    const apply = state.registeredCommands.get("aiRules.applyPreset");
+    const provider = new sidebarTreeView.RulesTreeProvider(RULE_FILES);
+
+    await apply();
+    assert.deepEqual(state.quickPickRequests[0].items.map((item) => item.label), ["Minimal", "Balanced", "Strict"]);
+    assert.equal(await readAgentsMd(root), before);
+
+    for (const [label, ids] of [
+      ["Minimal", MINIMAL],
+      ["Balanced", BALANCED],
+      ["Strict", RULE_FILES.map((file) => file.slice(0, -4))],
+    ]) {
+      state.quickPickSelection = { label };
+      await apply();
+      const text = await readAgentsMd(root);
+      assert.ok(text.startsWith("# My project\n"));
+      assert.deepEqual(agentsMd.parseAgentsMd(text).rules.filter((rule) => rule.enabled).map((rule) => rule.id), ids);
+      const row = await provider.getTreeItem({ kind: "preset" });
+      assert.equal(row.label, "Rule preset");
+      assert.equal(row.command.command, "aiRules.applyPreset");
+      assert.equal(row.description, label + " · ~" + Math.ceil(text.length / 4) + " tokens");
+      assert.equal(await readAgentsMd(other), otherBefore);
+    }
+
+    await agentsMd.setRuleEnabledInAgentsMd(root, bundleDir, "code.mdc", false, null);
+    const custom = await provider.getTreeItem({ kind: "preset" });
+    assert.equal(custom.description, "Custom · ~" + Math.ceil((await readAgentsMd(root)).length / 4) + " tokens");
+  });
+
+  for (const mode of [false, true]) {
+    test(`UI-10: protects the final ${mode ? "mode" : "rule"} marker when adding notes`, async (t) => {
+      const [root] = await tempWorkspaces(t, 1);
+      await installPack(root);
+      if (mode) {
+        await fs.appendFile(
+          agentsMd.agentsMdPath(root),
+          "\n<!-- ai-rulebook:subagent-mode:start -->\nOld instructions\n<!-- ai-rulebook:subagent-mode:end -->\n"
+        );
+      }
+      const text = (await readAgentsMd(root)).trimEnd();
+      await writeFile(agentsMd.agentsMdPath(root), text);
+      await activateIn([root]);
+      const edit = state.registeredCommands.get("aiRules.editProjectContext");
+      await edit();
+      assert.match(state.informationMessages.at(-1), /Press Enter/);
+      assert.equal(await readAgentsMd(root), text);
+
+      const damaged = text.slice(0, text.lastIndexOf("\n"));
+      await writeFile(agentsMd.agentsMdPath(root), damaged);
+      await edit();
+      assert.match(state.errors.at(-1), /no matching|damaged/);
+      assert.equal(state.shownDocuments.length, 1);
+      assert.equal(await readAgentsMd(root), damaged);
+    });
+  }
+
+  test("UI-10: editProjectContext opens the installed first folder file at its end", async (t) => {
+    const [root, other] = await tempWorkspaces(t, 2);
+    await installPack(root);
+    await fs.appendFile(agentsMd.agentsMdPath(root), "\nProject context");
+    const text = await readAgentsMd(root);
+    await activateIn([root, other]);
+
+    await state.registeredCommands.get("aiRules.editProjectContext")();
+
+    assert.equal(state.openedDocuments[0].fileName, agentsMd.agentsMdPath(root));
+    const { selection, preview } = state.shownDocuments[0].options;
+    assert.equal(preview, false);
+    const lines = text.split("\n");
+    assert.equal(selection.start.line, lines.length - 1);
+    assert.equal(selection.start.character, lines.at(-1).length);
+    assert.deepEqual(selection.start, selection.end);
+    assert.equal(await readAgentsMd(root), text);
+  });
+});
+
 describe("rule toggle commands", () => {
   test("UI-5: workspace pack commands disable and enable every topic rule", async (t) => {
     const [root] = await tempWorkspaces(t, 1);
@@ -582,14 +675,14 @@ describe("rule toggle commands", () => {
       assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, ruleFile), false, ruleFile);
     }
     assert.ok(!(await readAgentsMd(root)).includes("## Scope"));
-    assert.match(state.statusBarItems[0].text, /AI 0\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 0\/11/);
 
     await state.registeredCommands.get("aiRules.enableCoreWorkspace")();
     for (const ruleFile of RULE_FILES) {
       assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, ruleFile), true, ruleFile);
     }
     assert.ok((await readAgentsMd(root)).includes("## Scope"));
-    assert.match(state.statusBarItems[0].text, /AI 7\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 11\/11/);
   });
 
   test("UI-5: individual commands change only the selected topic rule", async (t) => {
@@ -601,7 +694,7 @@ describe("rule toggle commands", () => {
     await state.registeredCommands.get("aiRules.disableRuleWorkspace")();
 
     assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, SAMPLE_RULE), false);
-    assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, RULE_FILES[1]), true);
+    assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, "docs.mdc"), true);
     assert.deepEqual(state.quickPickRequests[0].items, RULE_FILES);
     assert.ok(state.informationMessages.some((message) => /code\.mdc disabled/.test(message)));
 
@@ -635,7 +728,7 @@ describe("rule toggle commands", () => {
 
     assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, "tests.mdc"), false);
     assert.ok(!(await readAgentsMd(root)).includes("## Tests"));
-    assert.match(state.statusBarItems[0].text, /AI 6\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 6\/11/);
     assert.deepEqual(state.errors, []);
   });
 });
@@ -724,7 +817,7 @@ describe("remove commands", () => {
       "the import stays while AGENTS.md still exists"
     );
     assert.ok(state.informationMessages.some((message) => /removed/i.test(message)));
-    assert.equal(state.statusBarItems[0].text, "$(checklist) AI 0/7");
+    assert.equal(state.statusBarItems[0].text, "$(checklist) AI 0/11");
   });
 
   test("LEGACY-1: removeLegacyFoldersWorkspace deletes the per-tool folders from every folder", async (t) => {
@@ -803,216 +896,51 @@ describe("status and reveal commands", () => {
   });
 });
 
-describe("subagent mode commands", () => {
-  const enableCommand = () => state.registeredCommands.get("aiRules.enableSubagentMode")();
-  const disableCommand = () => state.registeredCommands.get("aiRules.disableSubagentMode")();
+describe("retired agent modes", () => {
+  const oldModes = [
+    "<!-- ai-rulebook:subagent-mode:start -->",
+    "Old subagent instructions",
+    "<!-- ai-rulebook:subagent-mode:end -->",
+    "<!-- ai-rulebook:parallel-mode:start -->",
+    "Old parallel instructions",
+    "<!-- ai-rulebook:parallel-mode:end -->",
+  ].join("\n");
 
-  test("MODE-1: installing the rule pack leaves the mode off", async (t) => {
+  test("retired agent mode commands are no longer registered", async (t) => {
     const [root] = await tempWorkspaces(t, 1);
     await activateIn([root]);
-
-    await state.registeredCommands.get("aiRules.installWorkspace")();
-
-    assert.equal(await subagentMode.isSubagentModeEnabled(root), false);
-    await state.registeredCommands.get("aiRules.showCoreStatus")();
-    assert.ok(state.outputChannels[0].lines.includes("token-efficient subagent mode: off"));
-  });
-
-  test("MODE-2, MODE-3, MODE-4: enableSubagentMode writes only AGENTS.md and the CLAUDE.md import, in every open folder", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await writeFile(path.join(roots[1], "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
-    await activateIn(roots);
-
-    await enableCommand();
-
-    for (const root of roots) {
-      assert.equal(await subagentMode.isSubagentModeEnabled(root), true);
-      assert.equal(await fs.readFile(claudeMd.claudeMdPath(root), "utf8"), "@AGENTS.md\n");
+    for (const command of [
+      "enableSubagentMode", "disableSubagentMode",
+      "enableParallelMode", "disableParallelMode",
+      "selectAgentMode",
+    ]) {
+      assert.equal(state.registeredCommands.has("aiRules." + command), false);
     }
-    assert.deepEqual((await fs.readdir(roots[0])).sort(), ["AGENTS.md", "CLAUDE.md"]);
-    assert.match(await readAgentsMd(roots[1]), /the default is\s+`npm test`/);
-    assert.deepEqual(state.errors, []);
-    assert.ok(
-      state.informationMessages.some((message) => /subagent mode enabled in AGENTS\.md in 2 folders/.test(message)),
-      state.informationMessages.join()
-    );
-    await state.registeredCommands.get("aiRules.showCoreStatus")();
-    assert.ok(state.outputChannels[0].lines.includes("token-efficient subagent mode: on"));
   });
 
-  test("MODE-2, MODE-5: disableSubagentMode removes the mode, keeps the rule pack, and cleans up files it created", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await activateIn(roots);
-    await state.registeredCommands.get("aiRules.installWorkspace")();
-    await enableCommand();
-    // The second folder holds only the mode, so disabling empties AGENTS.md.
-    await agentsMd.removeRulesBlockFromAgentsMd(roots[1]);
-
-    await disableCommand();
-
-    assert.equal(await subagentMode.isSubagentModeEnabled(roots[0]), false);
-    assert.equal(await agentsMd.hasRulesBlock(roots[0]), true);
-    assert.equal(await rulesOperations.pathExists(claudeMd.claudeMdPath(roots[0])), true);
-    assert.deepEqual(await fs.readdir(roots[1]), [], "AGENTS.md and its CLAUDE.md import go together");
-    assert.ok(state.informationMessages.some((message) => /removed from AGENTS\.md in 2 of 2 folders/.test(message)));
-    assert.equal(state.statusBarItems[0].text, "$(checklist) AI 7/7", "rule toggles are untouched");
-  });
-
-  test("MODE-1: the rule pack's enable-all and remove commands never touch the mode", async (t) => {
+  test("PACK-17: installWorkspace clears retired modes while preserving project notes and rule selection", async (t) => {
     const [root] = await tempWorkspaces(t, 1);
+    await installPack(root);
+    await agentsMd.setRuleEnabledInAgentsMd(root, bundleDir, SAMPLE_RULE, false, null);
+    await fs.appendFile(agentsMd.agentsMdPath(root), "\n" + oldModes + "\n\n# Project notes\n");
     await activateIn([root]);
     await state.registeredCommands.get("aiRules.installWorkspace")();
+    const text = await readAgentsMd(root);
+    assert.ok(!text.includes("ai-rulebook:subagent-mode"));
+    assert.ok(!text.includes("ai-rulebook:parallel-mode"));
+    assert.match(text, /# Project notes/);
+    assert.equal(await agentsMd.isRuleEnabledInAgentsMd(root, SAMPLE_RULE), false);
+  });
 
-    await state.registeredCommands.get("aiRules.enableCoreWorkspace")();
-    assert.equal(await subagentMode.isSubagentModeEnabled(root), false, "enable all leaves the mode off");
-
-    await enableCommand();
+  test("PACK-17: removeWorkspace clears mode-only AGENTS.md and its Claude import", async (t) => {
+    const [root] = await tempWorkspaces(t, 1);
+    await writeFile(agentsMd.agentsMdPath(root), oldModes + "\n");
+    await writeFile(claudeMd.claudeMdPath(root), "@AGENTS.md\n");
+    await activateIn([root]);
     state.warningChoice = "Remove rule pack";
     await state.registeredCommands.get("aiRules.removeWorkspace")();
-    assert.equal(await agentsMd.hasRulesBlock(root), false);
-    assert.equal(await subagentMode.isSubagentModeEnabled(root), true, "removing the pack leaves the mode on");
-  });
-
-  test("MODE-5: disableSubagentMode reports when there was nothing to remove", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await disableCommand();
-
-    assert.ok(state.informationMessages.some((message) => /nothing removed/.test(message)));
-    assert.deepEqual(await fs.readdir(root), []);
-  });
-
-  test("MODE-5: a damaged mode block is reported, not rewritten", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    const damaged = "# Mine\n\n<!-- ai-rulebook:subagent-mode:start -->\n";
-    await writeFile(path.join(root, "AGENTS.md"), damaged);
-    await activateIn([root]);
-
-    await enableCommand();
-
-    assert.ok(state.errors.some((message) => /damaged ai-rulebook:subagent-mode markers/.test(message)));
-    assert.equal(await readAgentsMd(root), damaged);
-  });
-});
-
-describe("fast parallel agent mode commands", () => {
-  const enableCommand = () => state.registeredCommands.get("aiRules.enableParallelMode")();
-  const disableCommand = () => state.registeredCommands.get("aiRules.disableParallelMode")();
-  const enableSubagentCommand = () => state.registeredCommands.get("aiRules.enableSubagentMode")();
-  const enableSubagentIn = (root) =>
-    subagentMode.enableSubagentMode(root, path.join(repoRoot, "bundled", "subagent-mode"), null);
-
-  test("MODE-6: the mode is off until enabled and status reports both modes", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await state.registeredCommands.get("aiRules.installWorkspace")();
-
-    assert.equal(await parallelMode.isParallelModeEnabled(root), false);
-    await state.registeredCommands.get("aiRules.showCoreStatus")();
-    const lines = state.outputChannels[0].lines;
-    assert.ok(lines.includes("fast parallel agent mode: off"));
-    assert.ok(lines.includes("token-efficient subagent mode: off"));
-  });
-
-  test("MODE-2, MODE-3, MODE-4: enableParallelMode writes only AGENTS.md and the CLAUDE.md import, in every open folder", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await activateIn(roots);
-
-    await enableCommand();
-
-    for (const root of roots) {
-      assert.equal(await parallelMode.isParallelModeEnabled(root), true);
-      assert.equal(await subagentMode.isSubagentModeEnabled(root), false);
-      assert.equal(await fs.readFile(claudeMd.claudeMdPath(root), "utf8"), "@AGENTS.md\n");
-      assert.deepEqual((await fs.readdir(root)).sort(), ["AGENTS.md", "CLAUDE.md"]);
-    }
-    assert.deepEqual(state.errors, []);
-    assert.ok(
-      state.informationMessages.some((message) => /fast parallel agent mode enabled in AGENTS\.md in 2 folders/.test(message)),
-      state.informationMessages.join()
-    );
-    await state.registeredCommands.get("aiRules.showCoreStatus")();
-    const lines = state.outputChannels[0].lines;
-    assert.ok(lines.includes("fast parallel agent mode: on"));
-    assert.ok(lines.includes("token-efficient subagent mode: off"));
-  });
-
-  test("MODE-2, MODE-5: disableParallelMode removes the mode, keeps the rule pack, and cleans up files it created", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await activateIn(roots);
-    await state.registeredCommands.get("aiRules.installWorkspace")();
-    await enableCommand();
-    // The second folder holds only the mode, so disabling empties AGENTS.md.
-    await agentsMd.removeRulesBlockFromAgentsMd(roots[1]);
-
-    await disableCommand();
-
-    assert.equal(await parallelMode.isParallelModeEnabled(roots[0]), false);
-    assert.equal(await agentsMd.hasRulesBlock(roots[0]), true);
-    assert.equal(await rulesOperations.pathExists(claudeMd.claudeMdPath(roots[0])), true);
-    assert.deepEqual(await fs.readdir(roots[1]), [], "AGENTS.md and its CLAUDE.md import go together");
-    assert.ok(
-      state.informationMessages.some((message) => /fast parallel agent mode removed from AGENTS\.md in 2 of 2 folders/.test(message)),
-      state.informationMessages.join()
-    );
-    assert.equal(state.statusBarItems[0].text, "$(checklist) AI 7/7", "rule toggles are untouched");
-  });
-
-  test("MODE-5: disableParallelMode reports when there was nothing to remove", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await disableCommand();
-
-    assert.ok(state.informationMessages.some((message) => /nothing removed/.test(message)));
-    assert.deepEqual(await fs.readdir(root), []);
-  });
-
-  test("MODE-7: enableParallelMode refuses while subagent mode is on in any folder and writes nothing", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await enableSubagentIn(roots[1]);
-    const before = await readAgentsMd(roots[1]);
-    await activateIn(roots);
-
-    await enableCommand();
-
-    assert.ok(
-      state.errors.some((message) =>
-        /fast parallel agent mode can't be enabled while token-efficient subagent mode is on/.test(message)
-      ),
-      state.errors.join()
-    );
-    assert.equal(await rulesOperations.pathExists(agentsMd.agentsMdPath(roots[0])), false);
-    assert.equal(await rulesOperations.pathExists(claudeMd.claudeMdPath(roots[0])), false);
-    assert.equal(await readAgentsMd(roots[1]), before);
-    for (const root of roots) {
-      assert.equal(await parallelMode.isParallelModeEnabled(root), false);
-    }
-    assert.equal(await subagentMode.isSubagentModeEnabled(roots[1]), true);
-    assert.deepEqual(state.informationMessages.filter((message) => /enabled in/.test(message)), []);
-  });
-
-  test("MODE-7: enableSubagentMode refuses while parallel mode is on and leaves subagent mode off", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await activateIn(roots);
-    await enableCommand();
-    const before = await Promise.all(roots.map((root) => readAgentsMd(root)));
-
-    await enableSubagentCommand();
-
-    assert.ok(
-      state.errors.some((message) =>
-        /token-efficient subagent mode can't be enabled while fast parallel agent mode is on/.test(message)
-      ),
-      state.errors.join()
-    );
-    for (const [index, root] of roots.entries()) {
-      assert.equal(await subagentMode.isSubagentModeEnabled(root), false);
-      assert.equal(await parallelMode.isParallelModeEnabled(root), true);
-      assert.equal(await readAgentsMd(root), before[index]);
-    }
+    assert.equal(await rulesOperations.pathExists(agentsMd.agentsMdPath(root)), false);
+    assert.equal(await rulesOperations.pathExists(claudeMd.claudeMdPath(root)), false);
   });
 });
 
@@ -1083,13 +1011,13 @@ describe("command and UI edge cases", () => {
     assert.ok(state.informationMessages.some((message) => /nothing removed/.test(message)));
   });
 
-  test("UI-7: refresh reads external changes and reports unreadable AGENTS.md", async (t) => {
+  test("UI-6, UI-7: refresh reads external changes and reports unreadable AGENTS.md", async (t) => {
     const [root] = await tempWorkspaces(t, 1);
     await installPack(root);
     await activateIn([root]);
     await agentsMd.setRuleEnabledInAgentsMd(root, bundleDir, SAMPLE_RULE, false, null);
     await state.registeredCommands.get("aiRules.refreshTree")();
-    assert.match(state.statusBarItems[0].text, /AI 6\/7/);
+    assert.match(state.statusBarItems[0].text, /AI 6\/11/);
     await fs.unlink(agentsMd.agentsMdPath(root));
     await fs.mkdir(agentsMd.agentsMdPath(root));
     await state.registeredCommands.get("aiRules.refreshTree")();
@@ -1140,170 +1068,6 @@ describe("command and UI edge cases", () => {
   });
 });
 
-describe("select agent mode command", () => {
-  const select = (id) => state.registeredCommands.get("aiRules.selectAgentMode")(id);
-  const enableSubagent = () => state.registeredCommands.get("aiRules.enableSubagentMode")();
-  const BOTH_BLOCKS = [
-    "# Mine",
-    "",
-    agentModes.SUBAGENT_MODE.markers.start,
-    "subagent text",
-    agentModes.SUBAGENT_MODE.markers.end,
-    "",
-    agentModes.PARALLEL_MODE.markers.start,
-    "parallel text",
-    agentModes.PARALLEL_MODE.markers.end,
-    "",
-  ].join("\n");
-
-  test("MODE-8: picking another mode switches in one step across folders and marks the current one", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    await activateIn(roots);
-    await enableSubagent();
-    state.quickPickSelection = { id: "parallel" };
-
-    await select();
-
-    const items = state.quickPickRequests[0].items;
-    assert.deepEqual(
-      items.map((item) => [item.id, item.description]),
-      [
-        ["off", undefined],
-        ["subagent", "current"],
-        ["parallel", undefined],
-      ]
-    );
-    for (const root of roots) {
-      assert.equal(await subagentMode.isSubagentModeEnabled(root), false);
-      assert.equal(await parallelMode.isParallelModeEnabled(root), true);
-      const text = await readAgentsMd(root);
-      assert.ok(!text.includes(agentModes.SUBAGENT_MODE.markers.start));
-      assert.ok(text.includes(agentModes.PARALLEL_MODE.markers.start));
-    }
-    assert.deepEqual(state.errors, []);
-    assert.ok(
-      state.informationMessages.some((message) =>
-        /agent mode set to fast parallel agent mode in AGENTS\.md in 2 folders/.test(message)
-      ),
-      state.informationMessages.join()
-    );
-  });
-
-  test("MODE-8: cancelling the picker writes nothing", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-    state.quickPickSelection = undefined;
-
-    await select();
-
-    assert.equal(state.quickPickRequests.length, 1);
-    assert.deepEqual(await fs.readdir(root), []);
-    assert.deepEqual(state.errors, []);
-    assert.deepEqual(state.informationMessages.filter((message) => /agent mode/.test(message)), []);
-  });
-
-  test("MODE-8: off removes the mode and deletes the files it created", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-    await enableSubagent();
-
-    await select("off");
-
-    assert.deepEqual(await fs.readdir(root), []);
-    assert.ok(
-      state.informationMessages.some((message) => /agent modes turned off in AGENTS\.md/.test(message)),
-      state.informationMessages.join()
-    );
-  });
-
-  test("MODE-8: off reports when no agent mode was on", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await select("off");
-
-    assert.ok(
-      state.informationMessages.some((message) => /no agent mode was on in AGENTS\.md/.test(message)),
-      state.informationMessages.join()
-    );
-    assert.deepEqual(await fs.readdir(root), []);
-  });
-
-  test("MODE-8: an unknown mode id is an error", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await select("bogus");
-
-    assert.ok(state.errors.some((message) => /Unknown agent mode "bogus"\./.test(message)), state.errors.join());
-    assert.deepEqual(await fs.readdir(root), []);
-  });
-
-  test("MODE-5: damaged markers in a later folder abort before any write", async (t) => {
-    const roots = await tempWorkspaces(t, 2);
-    const damaged = `# Mine\n\n${agentModes.PARALLEL_MODE.markers.start}\n`;
-    await writeFile(path.join(roots[1], "AGENTS.md"), damaged);
-    await activateIn(roots);
-
-    await select("subagent");
-
-    assert.ok(state.errors.some((message) => /damaged ai-rulebook:parallel-mode markers/.test(message)), state.errors.join());
-    assert.deepEqual(await fs.readdir(roots[0]), []);
-    assert.equal(await readAgentsMd(roots[1]), damaged);
-  });
-
-  test("UI-4, UI-6, MODE-8: both blocks present show a conflict everywhere and selecting a mode keeps one", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await writeFile(agentsMd.agentsMdPath(root), BOTH_BLOCKS);
-    await activateIn([root]);
-
-    const bar = state.statusBarItems[0];
-    assert.ok(bar.text.includes("$(warning)") && bar.text.includes("2 modes"), bar.text);
-    assert.match(String(bar.tooltip), /are both on/);
-
-    await state.registeredCommands.get("aiRules.showCoreStatus")();
-    assert.ok(state.outputChannels[0].lines.some((line) => /^warning: .* are both on/.test(line)));
-
-    const provider = new sidebarTreeView.RulesTreeProvider(RULE_FILES);
-    const item = await provider.getTreeItem({ kind: "mode" });
-    assert.equal(item.description, "Conflict: more than one on");
-
-    await select("parallel");
-
-    const text = await readAgentsMd(root);
-    assert.ok(!text.includes(agentModes.SUBAGENT_MODE.markers.start));
-    assert.ok(text.includes(agentModes.PARALLEL_MODE.markers.start));
-    assert.ok(text.includes("# Mine"));
-    assert.ok(!bar.text.includes("modes"), bar.text);
-  });
-
-  test("UI-6: the status bar names the mode that is on", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-
-    await state.registeredCommands.get("aiRules.enableParallelMode")();
-
-    const bar = state.statusBarItems[0];
-    assert.ok(bar.text.endsWith("· parallel"), bar.text);
-    assert.match(String(bar.tooltip), /Agent mode: fast parallel agent mode\./);
-  });
-
-  test("UI-4: the sidebar mode row shows the mode and opens the picker", async (t) => {
-    const [root] = await tempWorkspaces(t, 1);
-    await activateIn([root]);
-    const provider = new sidebarTreeView.RulesTreeProvider(RULE_FILES);
-
-    const off = await provider.getTreeItem({ kind: "mode" });
-    assert.equal(off.description, "Off");
-    assert.equal(off.command.command, "aiRules.selectAgentMode");
-
-    await state.registeredCommands.get("aiRules.enableParallelMode")();
-
-    const on = await provider.getTreeItem({ kind: "mode" });
-    assert.equal(on.description, agentModes.PARALLEL_MODE.label);
-  });
-});
-
 describe("AGENTS.md file watching", () => {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1320,18 +1084,16 @@ describe("AGENTS.md file watching", () => {
 
   test("UI-7: a hand edit of AGENTS.md refreshes the status bar after the debounce", async (t) => {
     const [root] = await tempWorkspaces(t, 1);
+    await installPack(root);
     await activateIn([root]);
     const bar = state.statusBarItems[0];
-    assert.ok(!bar.text.includes("parallel"), bar.text);
+    assert.equal(bar.text, "$(checklist) AI 7/11");
 
-    await writeFile(
-      agentsMd.agentsMdPath(root),
-      `${agentModes.PARALLEL_MODE.markers.start}\nx\n${agentModes.PARALLEL_MODE.markers.end}\n`
-    );
+    await agentsMd.setRuleEnabledInAgentsMd(root, bundleDir, SAMPLE_RULE, false, null);
     state.fileWatchers[0].changed.fire();
     await sleep(400);
 
-    assert.ok(bar.text.endsWith("· parallel"), bar.text);
+    assert.equal(bar.text, "$(checklist) AI 6/11");
   });
 
   test("UI-7: a workspace folder change replaces the watchers", async (t) => {

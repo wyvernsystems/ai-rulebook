@@ -20,7 +20,7 @@ export function claudeMdPath(workspaceRoot: string): string {
 }
 
 /** Line indexes outside fenced code, shared by import detection and removal. */
-function* unfencedLineIndexes(lines: readonly string[]): Generator<number> {
+export function* unfencedLineIndexes(lines: readonly string[]): Generator<number> {
   let fence: string | null = null;
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index];
@@ -28,6 +28,11 @@ function* unfencedLineIndexes(lines: readonly string[]): Generator<number> {
     if (fenceMatch) {
       const marker = fenceMatch[1];
       if (fence === null) {
+        // Backticks in the info string make this inline code, not a fence opener.
+        if (marker[0] === "`" && rawLine.slice(fenceMatch[0].length).includes("`")) {
+          yield index;
+          continue;
+        }
         fence = marker;
       } else if (
         marker[0] === fence[0] && marker.length >= fence.length &&

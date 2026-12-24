@@ -2,15 +2,13 @@
 
 ## Purpose
 
-Install the seven bundled topic rules into each workspace's `AGENTS.md` as
+Install the bundled topic rules into each workspace's `AGENTS.md` as
 one managed block, keep it current, toggle rules, and remove it cleanly.
 
 ## Requirements
 
-- **PACK-1** — The extension installs seven topic rules (`scope.mdc`,
-  `code.mdc`, `tests.mdc`, `docs.mdc`, `markdown.mdc`, `git.mdc`,
-  `review.mdc`) as one managed block inside `AGENTS.md` at the root of each
-  open workspace folder. Every rule is installed enabled.
+- **PACK-1** — Install the [bundled topics](../../README.md#the-rules) in
+  one managed block per open folder. New sections use Balanced defaults.
 - **PACK-2** — The block is delimited by `<!-- ai-rulebook:start -->` and
   `<!-- ai-rulebook:end -->`. Inside it, each rule has its own section
   delimited by `<!-- ai-rulebook:rule <id> enabled|disabled -->` and
@@ -63,16 +61,16 @@ one managed block, keep it current, toggle rules, and remove it cleanly.
   Prose imports remain. If `AGENTS.md` remains, `CLAUDE.md` is unchanged.
 - **PACK-14** — Import removal preserves `@AGENTS.md` examples inside fenced
   code blocks in `CLAUDE.md`.
-- **PACK-15** — `review.mdc` applies only when the user explicitly asks for
-  a full or thorough code review; agents never start one unprompted. It
-  scopes to unpushed changes (or a named range), fixes findings pass by
-  pass, reports licensing concerns without fixing them, runs tests, lint,
-  and type checks, then commits and pushes without force-pushing.
-- **PACK-16** — The bundled rules constrain task scope (including refactors
-  and small defect fixes), code reuse and organization, dependency choices,
-  input and error safety, testing integrity and scoped test runs, triggered
-  documentation updates and placement, Markdown formatting, and unrequested
-  Git mutations. Each rule stays focused, imperative, and scannable.
+- **PACK-15** — Review on request. Report risks and licensing concerns.
+  Fix only when asked. Review never grants commit or push permission.
+- **PACK-16** — Applying a [preset](../../README.md#the-rules) replaces
+  the selection, preserves project notes and omits disabled bodies.
+  Balanced includes guidance on incremental builds, linking and test cost.
+  Keep its combined rendered rule bodies below 2,000 characters with `npm test`.
+- **PACK-17** — Installing, applying a preset, toggling or removing the pack
+  removes retired subagent and parallel blocks in the same write. Preserve
+  notes and fenced examples. Reject incomplete, duplicate or overlapping
+  marker pairs before writing.
 
 ## Out of scope
 
@@ -86,4 +84,3 @@ one managed block, keep it current, toggle rules, and remove it cleanly.
   `src/extension.ts`, `bundled/ai-rules/`.
 - Tests: `tests/agentsMd.test.mjs`, `tests/claudeMd.test.mjs`,
   `tests/testCommand.test.mjs`, `tests/vscodeModules.test.mjs`.
-- No automated test: PACK-16 (rule content, reviewed by hand).

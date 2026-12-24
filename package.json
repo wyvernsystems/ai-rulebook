@@ -1,8 +1,8 @@
 {
   "name": "ai-rulebook",
   "displayName": "AI Rulebook: AGENTS.md Rules for Coding Agents",
-  "description": "Manage AGENTS.md rules (with a CLAUDE.md import) for AI coding agents in Cursor, Claude Code, GitHub Copilot, Cline, Windsurf, opencode, and Codex: toggle rules, switch agent modes, and run an on-request code review.",
-  "version": "4.5.0",
+  "description": "Manage AGENTS.md rules (with a CLAUDE.md import) for AI coding agents in Cursor, Claude Code, GitHub Copilot, Cline, Windsurf, opencode, and Codex: rule presets, build/test guidance, token estimates, rule toggles, and on-request code reviews.",
+  "version": "5.0.0",
   "author": {
     "name": "Ron Picard",
     "url": "https://wyvernsystems.com"
@@ -42,7 +42,6 @@
     "vscode",
     "ai-agent",
     "coding-agent",
-    "subagents",
     "guardrails",
     "code-review",
     "prompt-engineering",
@@ -66,6 +65,16 @@
       {
         "command": "aiRules.installWorkspace",
         "title": "AI Rulebook: Install / update rule pack",
+        "category": "AI Rulebook"
+      },
+      {
+        "command": "aiRules.applyPreset",
+        "title": "AI Rulebook: Apply rule preset…",
+        "category": "AI Rulebook"
+      },
+      {
+        "command": "aiRules.editProjectContext",
+        "title": "AI Rulebook: Edit project context",
         "category": "AI Rulebook"
       },
       {
@@ -96,31 +105,6 @@
       {
         "command": "aiRules.removeLegacyFoldersWorkspace",
         "title": "AI Rulebook: Remove legacy per-tool rule folders…",
-        "category": "AI Rulebook"
-      },
-      {
-        "command": "aiRules.selectAgentMode",
-        "title": "AI Rulebook: Select agent mode…",
-        "category": "AI Rulebook"
-      },
-      {
-        "command": "aiRules.enableSubagentMode",
-        "title": "AI Rulebook: Enable token-efficient subagent mode",
-        "category": "AI Rulebook"
-      },
-      {
-        "command": "aiRules.disableSubagentMode",
-        "title": "AI Rulebook: Disable token-efficient subagent mode",
-        "category": "AI Rulebook"
-      },
-      {
-        "command": "aiRules.enableParallelMode",
-        "title": "AI Rulebook: Enable fast parallel agent mode",
-        "category": "AI Rulebook"
-      },
-      {
-        "command": "aiRules.disableParallelMode",
-        "title": "AI Rulebook: Disable fast parallel agent mode",
         "category": "AI Rulebook"
       },
       {
@@ -196,11 +180,6 @@
           "command": "aiRules.removeLegacyFoldersWorkspace",
           "when": "view == aiRules.rulesTree",
           "group": "2_workspace@3"
-        },
-        {
-          "command": "aiRules.selectAgentMode",
-          "when": "view == aiRules.rulesTree",
-          "group": "3_modes@1"
         },
         {
           "command": "aiRules.showCoreStatus",

@@ -12,6 +12,8 @@ import {
   ruleSectionLine,
   setAllRulesEnabledInAgentsMd,
   setRuleEnabledInAgentsMd,
+  stripLegacyModes,
+  type RulePreset,
 } from "./agentsMd";
 import { CLAUDE_MD, ensureAgentsMdImport, removeAgentsMdImport } from "./claudeMd";
 import { isClineInstalled } from "./cline";
@@ -26,19 +28,6 @@ import {
   type TestCommand,
 } from "./rulesOperations";
 import { isSafeManifestEntry } from "./safePaths";
-import {
-  activeAgentModes,
-  AGENT_MODES,
-  agentModeConflictMessage,
-  conflictingAgentMode,
-  disableAgentMode,
-  enableAgentMode,
-  PARALLEL_MODE,
-  SELECT_AGENT_MODE_COMMAND_TITLE,
-  SUBAGENT_MODE,
-  switchAgentMode,
-  type AgentMode,
-} from "./agentModes";
 import { detectTestCommand } from "./testCommand";
 import {
   bindRulesTreeView,
@@ -143,29 +132,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return;
     }
     let enabledCount: number | null;
-    let modes: AgentMode[];
     try {
       enabledCount = await countEnabledRules(root);
-      modes = await activeAgentModes(root);
     } catch (e) {
       statusBarItem.text = "$(warning) AI Rulebook";
       statusBarItem.tooltip = `AI Rulebook: ${errorMessage(e)}`;
       return;
     }
     const rules = `AI ${enabledCount ?? 0}/${mdcs.length}`;
-    statusBarItem.text =
-      modes.length > 1
-        ? `$(warning) ${rules} · ${modes.length} modes`
-        : `$(checklist) ${rules}${modes.length === 1 ? ` · ${modes[0].id}` : ""}`;
+    statusBarItem.text = `$(checklist) ${rules}`;
     const ruleSummary =
       enabledCount === null
         ? `rule pack not installed in ${AGENTS_MD}.`
         : `${enabledCount} of ${mdcs.length} rules enabled in ${AGENTS_MD}.`;
-    const modeSummary =
-      modes.length > 1
-        ? `${modes.map((mode) => mode.name).join(" and ")} are both on, so agents get conflicting instructions. Run "${SELECT_AGENT_MODE_COMMAND_TITLE}" to keep one.`
-        : `Agent mode: ${modes.length === 1 ? modes[0].name : "off"}.`;
-    statusBarItem.tooltip = `AI Rulebook: ${ruleSummary} ${modeSummary} Click for status.`;
+    statusBarItem.tooltip = `AI Rulebook: ${ruleSummary} Click for status.`;
   };
 
   const refreshUi = async (): Promise<void> => {
@@ -189,10 +169,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
-  /** Installs or refreshes the pack in one folder, keeping recorded rule state. */
-  const installInto = async (root: string): Promise<void> => {
+  /** Installs or refreshes the pack in one folder, keeping recorded state unless a preset is selected. */
+  const installInto = async (root: string, preset?: RulePreset): Promise<void> => {
     const testCommand: TestCommand = await detectTestCommand(root);
-    await installRulesIntoAgentsMd(root, bundleDir, mdcs, testCommand);
+    await installRulesIntoAgentsMd(root, bundleDir, mdcs, testCommand, { preset });
     await ensureAgentsMdImport(root);
   };
 
@@ -228,6 +208,46 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await refreshUi();
   });
 
+  register("aiRules.applyPreset", async () => {
+    const root = requireFirstRoot();
+    const items: Array<vscode.QuickPickItem & { label: RulePreset }> = [
+      { label: "Minimal", detail: "Scope, code, Git and tests" },
+      { label: "Balanced", detail: "Minimal plus build, docs and review" },
+      { label: "Strict", detail: "All rules, including Markdown, dependencies, requirements and reporting" },
+    ];
+    const pick = await vscode.window.showQuickPick(items, {
+      title: `AI Rulebook: Apply preset in ${folderLabel(root)}`,
+      placeHolder: "Choose a preset to replace the existing rule toggles",
+    });
+    if (!pick) {
+      return;
+    }
+    await installInto(root, pick.label);
+    vscode.window.showInformationMessage(`AI Rulebook: ${pick.label} preset applied in ${folderLabel(root)}/${AGENTS_MD}.`);
+    await refreshUi();
+  });
+
+  register("aiRules.editProjectContext", async () => {
+    const root = requireFirstRoot();
+    await requireInstalled(root);
+    const document = await vscode.workspace.openTextDocument(agentsMdPath(root));
+    const text = document.getText();
+    if (!parseAgentsMd(text)) {
+      throw new Error(NOT_INSTALLED_HINT);
+    }
+    stripLegacyModes(text);
+    const end = document.positionAt(text.length);
+    await vscode.window.showTextDocument(document, {
+      preview: false,
+      selection: new vscode.Range(end, end),
+    });
+    vscode.window.showInformationMessage(
+      end.character === 0
+        ? "AI Rulebook: Add project instructions here, outside the managed blocks."
+        : "AI Rulebook: Press Enter before adding project instructions so the last line stays intact."
+    );
+  });
+
   const setAll = async (enabled: boolean): Promise<void> => {
     const root = requireFirstRoot();
     await requireInstalled(root);
@@ -261,8 +281,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const action = "Remove rule pack";
     const choice = await vscode.window.showWarningMessage(
       roots.length === 1
-        ? `Remove the AI Rulebook block from ${AGENTS_MD}? ${AGENTS_MD} and ${CLAUDE_MD} are deleted only when the extension created them.`
-        : `Remove the AI Rulebook block from ${AGENTS_MD} in all ${roots.length} folders? ${AGENTS_MD} and ${CLAUDE_MD} are deleted only when the extension created them.`,
+        ? `Remove the rule pack and obsolete mode blocks from ${AGENTS_MD}? ${AGENTS_MD} is deleted if only its title or whitespace remains. Its managed import is then removed from ${CLAUDE_MD}.`
+        : `Remove the rule pack and obsolete mode blocks from ${AGENTS_MD} in all ${roots.length} folders? ${AGENTS_MD} is deleted if only its title or whitespace remains. Its managed import is then removed from ${CLAUDE_MD}.`,
       { modal: true },
       action
     );
@@ -281,10 +301,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     vscode.window.showInformationMessage(
       removedCount === 0
-        ? `AI Rulebook: nothing removed — no rule pack found in ${AGENTS_MD}.`
+        ? `AI Rulebook: nothing removed — no rule pack or obsolete mode blocks found in ${AGENTS_MD}.`
         : roots.length === 1
-          ? `AI Rulebook: rule pack removed from ${AGENTS_MD}.`
-          : `AI Rulebook: rule pack removed from ${AGENTS_MD} in ${removedCount} of ${roots.length} folders.`
+          ? `AI Rulebook: managed blocks removed from ${AGENTS_MD}.`
+          : `AI Rulebook: managed blocks removed from ${AGENTS_MD} in ${removedCount} of ${roots.length} folders.`
     );
     await refreshUi();
   });
@@ -329,130 +349,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         ].join(", ") +
         "."
     );
-  });
-
-  const agentModeBundleDir = (mode: AgentMode): string =>
-    path.join(extensionRoot, "bundled", mode.bundleFolder);
-
-  const registerAgentModeCommands = (mode: AgentMode, enableId: string, disableId: string): void => {
-    const modeBundleDir = agentModeBundleDir(mode);
-
-    register(enableId, async () => {
-      const roots = requireRoots();
-      // Check every folder first so a conflict in one writes nothing anywhere.
-      for (const root of roots) {
-        const other = await conflictingAgentMode(root, mode);
-        if (other) {
-          const where = roots.length === 1 ? "" : ` (in ${folderLabel(root)})`;
-          throw new Error(`${agentModeConflictMessage(mode, other)}${where}`);
-        }
-      }
-      for (const root of roots) {
-        await enableAgentMode(root, mode, modeBundleDir, await detectTestCommand(root));
-        await ensureAgentsMdImport(root);
-      }
-      const where = roots.length === 1 ? AGENTS_MD : `${AGENTS_MD} in ${roots.length} folders`;
-      vscode.window.showInformationMessage(`AI Rulebook: ${mode.name} enabled in ${where}.`);
-      await refreshUi();
-    });
-
-    register(disableId, async () => {
-      const roots = requireRoots();
-      let removedCount = 0;
-      for (const root of roots) {
-        const result = await disableAgentMode(root, mode);
-        if (result.removed) {
-          removedCount += 1;
-        }
-        if (result.deletedFile) {
-          await removeAgentsMdImport(root);
-        }
-      }
-      vscode.window.showInformationMessage(
-        removedCount === 0
-          ? `AI Rulebook: nothing removed — ${mode.name} is not enabled in ${AGENTS_MD}.`
-          : roots.length === 1
-            ? `AI Rulebook: ${mode.name} removed from ${AGENTS_MD}.`
-            : `AI Rulebook: ${mode.name} removed from ${AGENTS_MD} in ${removedCount} of ${roots.length} folders.`
-      );
-      await refreshUi();
-    });
-  };
-
-  registerAgentModeCommands(SUBAGENT_MODE, "aiRules.enableSubagentMode", "aiRules.disableSubagentMode");
-  registerAgentModeCommands(PARALLEL_MODE, "aiRules.enableParallelMode", "aiRules.disableParallelMode");
-
-  /**
-   * Switches every open folder to one agent mode, or turns modes off. Takes an
-   * optional mode id ("off", "subagent", "parallel"); without one it asks
-   * with a quick pick that marks the first folder's current mode.
-   */
-  register("aiRules.selectAgentMode", async (requested?: unknown) => {
-    const roots = requireRoots();
-    // Read every folder first so damaged markers anywhere stop the switch before any write.
-    const current: AgentMode[][] = [];
-    for (const root of roots) {
-      current.push(await activeAgentModes(root));
-    }
-    let targetId: string;
-    if (typeof requested === "string") {
-      targetId = requested;
-    } else {
-      const first = current[0];
-      const items: Array<vscode.QuickPickItem & { id: string }> = [
-        {
-          id: "off",
-          label: "Off",
-          description: first.length === 0 ? "current" : undefined,
-          detail: `No agent mode block in ${AGENTS_MD}`,
-        },
-        ...AGENT_MODES.map((mode) => ({
-          id: mode.id,
-          label: mode.label,
-          description: first.includes(mode)
-            ? first.length > 1
-              ? "current (conflicting)"
-              : "current"
-            : undefined,
-          detail: mode.summary,
-        })),
-      ];
-      const pick = await vscode.window.showQuickPick(items, {
-        title: "AI Rulebook: agent mode",
-        placeHolder: `Choose the agent mode written into ${AGENTS_MD}`,
-      });
-      if (!pick) {
-        return;
-      }
-      targetId = pick.id;
-    }
-    const target = targetId === "off" ? null : AGENT_MODES.find((mode) => mode.id === targetId);
-    if (target === undefined) {
-      throw new Error(`Unknown agent mode "${targetId}".`);
-    }
-    for (const root of roots) {
-      const result = await switchAgentMode(
-        root,
-        target
-          ? { mode: target, bundleDir: agentModeBundleDir(target), testCommand: await detectTestCommand(root) }
-          : null
-      );
-      if (target) {
-        await ensureAgentsMdImport(root);
-      } else if (result.deletedFile) {
-        await removeAgentsMdImport(root);
-      }
-    }
-    const where = roots.length === 1 ? AGENTS_MD : `${AGENTS_MD} in ${roots.length} folders`;
-    const wasOn = current.some((modes) => modes.length > 0);
-    vscode.window.showInformationMessage(
-      target
-        ? `AI Rulebook: agent mode set to ${target.name} in ${where}.`
-        : wasOn
-          ? `AI Rulebook: agent modes turned off in ${where}.`
-          : `AI Rulebook: no agent mode was on in ${where}.`
-    );
-    await refreshUi();
   });
 
   register("aiRules.showCoreStatus", async () => {

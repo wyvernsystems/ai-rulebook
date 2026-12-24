@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
-import { activeAgentModes, SELECT_AGENT_MODE_COMMAND_TITLE } from "./agentModes";
-import { AGENTS_MD, hasRulesBlock, isRuleEnabledInAgentsMd } from "./agentsMd";
+import { AGENTS_MD, hasRulesBlock, readParsedAgentsMd, presetEnabled, ruleId, type RulePreset } from "./agentsMd";
 import { UI_COLORS } from "./uiPresentation";
 
 /** ID must match the view contributed in package.json. */
@@ -18,12 +17,10 @@ type RuleItem = {
   ruleFile: string; // forward-slash relative path from manifest
 };
 
-/** One row after the rules showing the agent mode; selecting it opens the picker. */
-type ModeItem = {
-  kind: "mode";
-};
+type PresetItem = { kind: "preset" };
+type ContextItem = { kind: "context" };
 
-type Node = RuleItem | ModeItem;
+type Node = RuleItem | PresetItem | ContextItem;
 
 /** Applies one sidebar toggle to the workspace; errors are shown to the user. */
 export type RuleToggleHandler = (
@@ -102,7 +99,13 @@ export class RulesTreeProvider implements vscode.TreeDataProvider<Node> {
   }
 
   getTreeItem(node: Node): Promise<vscode.TreeItem> {
-    return node.kind === "mode" ? this.modeTreeItem() : this.ruleTreeItem(node);
+    if (node.kind === "preset") {
+      return this.presetTreeItem();
+    }
+    if (node.kind === "context") {
+      return Promise.resolve(this.contextTreeItem());
+    }
+    return this.ruleTreeItem(node);
   }
 
   getChildren(parent?: Node): Promise<Node[]> {
@@ -112,54 +115,62 @@ export class RulesTreeProvider implements vscode.TreeDataProvider<Node> {
       }
       return Promise.resolve([
         ...this.ruleFiles.map((ruleFile): Node => ({ kind: "rule", ruleFile })),
-        { kind: "mode" },
+        { kind: "preset" },
+        { kind: "context" },
       ]);
     }
     return Promise.resolve([]);
   }
 
-  private async modeTreeItem(): Promise<vscode.TreeItem> {
+  private contextTreeItem(): vscode.TreeItem {
+    const item = new vscode.TreeItem("Edit project context", vscode.TreeItemCollapsibleState.None);
+    item.command = { command: "aiRules.editProjectContext", title: "Edit project context" };
+    item.iconPath = new vscode.ThemeIcon("edit");
+    item.tooltip = `Edit project notes outside the AI Rulebook markers in ${AGENTS_MD}.`;
+    return item;
+  }
+
+  private async presetTreeItem(): Promise<vscode.TreeItem> {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const item = new vscode.TreeItem("Agent mode", vscode.TreeItemCollapsibleState.None);
-    item.command = {
-      command: "aiRules.selectAgentMode",
-      title: SELECT_AGENT_MODE_COMMAND_TITLE,
-    };
-    let modes;
+    const item = new vscode.TreeItem("Rule preset", vscode.TreeItemCollapsibleState.None);
+    item.command = { command: "aiRules.applyPreset", title: "Apply rule preset…" };
+    item.iconPath = new vscode.ThemeIcon("list-selection");
     try {
-      modes = root ? await activeAgentModes(root) : [];
+      const { text, parsed } = root ? await readParsedAgentsMd(root) : { text: null, parsed: null };
+      let label = "Not installed";
+      if (parsed) {
+        const presets: RulePreset[] = ["Minimal", "Balanced", "Strict"];
+        const flags = new Map(parsed.rules.map((rule) => [rule.id, rule.enabled]));
+        label = presets.find((preset) =>
+          this.ruleFiles.every((file) => flags.get(ruleId(file)) === presetEnabled(preset, ruleId(file))) &&
+          parsed.rules.every((rule) => rule.enabled === presetEnabled(preset, rule.id))
+        ) ?? "Custom";
+      }
+      item.description = `${label} · ~${Math.ceil((text?.length ?? 0) / 4)} tokens`;
+      item.tooltip =
+        `Rule preset · ${label}\n\nSelect to apply a preset. Token estimate covers the full ${AGENTS_MD}, including markers and user text, at approximately four characters per token.`;
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       item.description = "Unable to read";
       item.tooltip = `Unable to read ${AGENTS_MD} in ${root}: ${reason}`;
       item.iconPath = new vscode.ThemeIcon("warning");
-      return item;
     }
-    if (modes.length > 1) {
-      item.description = "Conflict: more than one on";
-      item.tooltip =
-        `${modes.map((mode) => mode.label).join(" and ")} are both in ${AGENTS_MD}, ` +
-        `so agents get conflicting instructions. Select to keep one.`;
-      item.iconPath = new vscode.ThemeIcon("warning");
-      return item;
-    }
-    const mode = modes[0];
-    item.description = mode ? mode.label : "Off";
-    item.tooltip = `Agent mode · ${mode ? mode.label : "Off"}\n\nSelect to switch modes.`;
-    item.iconPath = new vscode.ThemeIcon(
-      mode ? "rocket" : "circle-outline",
-      new vscode.ThemeColor(mode ? UI_COLORS.active : UI_COLORS.inactive)
-    );
     return item;
   }
 
   private async ruleTreeItem(node: RuleItem): Promise<vscode.TreeItem> {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     let enabled = false;
+    let tokenEstimate = "";
     let readError: string | undefined;
     if (root) {
       try {
-        enabled = await isRuleEnabledInAgentsMd(root, node.ruleFile);
+        const { parsed } = await readParsedAgentsMd(root);
+        const rule = parsed?.rules.find((rule) => rule.id === ruleId(node.ruleFile));
+        enabled = rule?.enabled ?? false;
+        if (rule?.enabled) {
+          tokenEstimate = `\nApproximate rule tokens: ${Math.ceil(rule.body.length / 4)}`;
+        }
       } catch (e) {
         const reason = e instanceof Error ? e.message : String(e);
         readError = `Unable to read ${AGENTS_MD} in ${root}: ${reason}`;
@@ -174,7 +185,7 @@ export class RulesTreeProvider implements vscode.TreeDataProvider<Node> {
     const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
     item.description = enabled ? "Enabled" : "Disabled";
     item.tooltip =
-      `${label} · ${enabled ? "Enabled" : "Disabled"}\n${node.ruleFile}\n\n` +
+      `${label} · ${enabled ? "Enabled" : "Disabled"}\n${node.ruleFile}${tokenEstimate}\n\n` +
       `Use the checkbox to change its status. Select the name to open its section in ${AGENTS_MD}.`;
     item.checkboxState = enabled
       ? vscode.TreeItemCheckboxState.Checked

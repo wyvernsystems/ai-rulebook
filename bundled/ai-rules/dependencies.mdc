@@ -1,0 +1,9 @@
+---
+description: Dependencies guidance
+alwaysApply: true
+---
+
+# Dependencies
+
+- Before adding a dependency, check maintenance, runtime support, licensing, known vulnerabilities and transitive cost.
+- Avoid prereleases, deprecated packages and duplicate versions. Explain additions and flag unresolved risks.

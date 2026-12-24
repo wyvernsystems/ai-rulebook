@@ -13,9 +13,7 @@ extension needs at runtime.
 - **BUNDLE-2** — `npm run verify:bundled` must pass before packaging. It
   checks that `bundled/manifest.json` lists exactly the rules in
   `bundled/ai-rules/`, that every rule has a frontmatter `description`, and
-  that no rule carries a placeholder the extension cannot render. It also
-  checks that `bundled/subagent-mode/` and `bundled/parallel-mode/` each
-  hold exactly `section.md` with only known placeholders.
+  that no rule carries a placeholder the extension cannot render.
 - **BUNDLE-3** — Bundle sync and verification reject any source file not
   ending in `.mdc`, including the obsolete `.mdc.disabled` format. Disabled
   state lives only in the installed `AGENTS.md` block.
@@ -35,8 +33,7 @@ extension needs at runtime.
   throw before any filesystem call, and every bundled rule is read before
   `AGENTS.md` is written.
 - **BUNDLE-7** — The VSIX holds only compiled JS (`out/**`), the rule pack
-  (`bundled/ai-rules/**`, `bundled/manifest.json`), both mode texts
-  (`bundled/subagent-mode/section.md`, `bundled/parallel-mode/section.md`),
+  (`bundled/ai-rules/**`, `bundled/manifest.json`),
   `icon.png`, `LICENSE`, `README.md`, `CHANGELOG.md`, and `package.json`.
   Repository `AGENTS.md` and `CLAUDE.md`, sources, scripts, lockfiles, build
   info, legacy ZIP archives, the icon master, and other tooling files are

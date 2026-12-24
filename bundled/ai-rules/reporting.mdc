@@ -1,0 +1,9 @@
+---
+description: Reporting guidance
+alwaysApply: true
+---
+
+# Reporting
+
+- Use **Changed**, **Also fixed**, **Checks** and **Not done** for implementation reports. Omit empty sections.
+- List refactors separately and include each verification command, scope and result.

@@ -10,10 +10,14 @@ import { readBundleManifest } from "../out/manifest.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const RULE_FILES = [
+  "build.mdc",
   "code.mdc",
+  "dependencies.mdc",
   "docs.mdc",
   "git.mdc",
   "markdown.mdc",
+  "reporting.mdc",
+  "requirements.mdc",
   "review.mdc",
   "scope.mdc",
   "tests.mdc",
@@ -45,8 +49,8 @@ describe("readBundleManifest (shipped pack)", () => {
   });
 
   test("ships behavior rules as always-on and formatting rules as glob-scoped", async () => {
-    // markdown.mdc only applies while editing Markdown, so it costs nothing on
-    // other turns. Every other rule must be live while code is being written.
+    // The bundled frontmatter scopes Markdown formatting for consumers that
+    // honor it. Installers that strip frontmatter rely on the rule body.
     const GLOB_SCOPED = new Set(["markdown.mdc"]);
 
     for (const ruleFile of RULE_FILES) {
@@ -71,16 +75,15 @@ describe("readBundleManifest (shipped pack)", () => {
     }
   });
 
-  test("PACK-15: review.mdc applies only on request, keeps licensing report-only, and never force-pushes", async () => {
+  test("PACK-15: review.mdc requires explicit review and fix requests and does not authorize commits or pushes", async () => {
     const rule = await fs.readFile(
       path.join(repoRoot, "bundled", "ai-rules", "review.mdc"),
       "utf8"
     );
     assert.match(rule, /only when the user explicitly asks/);
-    assert.match(rule, /Licensing: report, don't fix/);
-    const lastBullet = rule.trimEnd().split("\n").at(-1);
-    assert.match(lastBullet, /commit and push/);
-    assert.match(lastBullet, /never force-push/);
+    assert.match(rule, /Flag licensing concerns for review/);
+    assert.match(rule, /Fix only on request/);
+    assert.match(rule, /A review never authorizes a commit or push/);
   });
 
   test("BUNDLE-2: ships no placeholder that install-time rendering does not resolve", async () => {

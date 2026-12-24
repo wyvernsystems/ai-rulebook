@@ -217,6 +217,69 @@ describe("installRulesIntoAgentsMd", () => {
   });
 });
 
+describe("bundled rule presets", () => {
+  const bundle = path.resolve("bundled/ai-rules");
+  const minimal = ["scope", "code", "git", "tests"];
+  const balanced = [...minimal, "build", "docs", "review"];
+  const strict = [...balanced, "requirements", "dependencies", "reporting", "markdown"];
+
+  for (const [preset, enabled] of [
+    [undefined, balanced],
+    ["Minimal", minimal],
+    ["Balanced", balanced],
+    ["Strict", strict],
+  ]) {
+    test(`PACK-16: installs the ${preset ?? "default Balanced"} preset from the bundled rules`, async () => {
+      await withFixture(async ({ root, file }) => {
+        const files = (await fs.readdir(bundle)).filter((name) => name.endsWith(".mdc"));
+        await installRulesIntoAgentsMd(root, bundle, files, "npm test", { preset });
+
+        const { rules } = parseAgentsMd(await fs.readFile(file, "utf8"));
+        assert.deepEqual(rules.map((rule) => rule.id).sort(), [...strict].sort());
+        assert.deepEqual(rules.filter((rule) => rule.enabled).map((rule) => rule.id).sort(), [...enabled].sort());
+        assert.ok(rules.filter((rule) => !rule.enabled).every((rule) => rule.body === ""));
+
+        if (enabled === balanced) {
+          assert.ok(rules.filter((rule) => rule.enabled).map((rule) => rule.body).join("\n").length < 2000);
+          const review = rules.find((rule) => rule.id === "review").body;
+          assert.doesNotMatch(review, /then commit and push|asking for the review is the request/i);
+          assert.match(review, /commit|push/i);
+          const performance = rules.find((rule) => rule.id === "build").body;
+          assert.match(performance, /heavy dependencies/i);
+          assert.match(performance, /incremental builds/i);
+          assert.match(performance, /compile, link and test times separately/i);
+        }
+      });
+    });
+  }
+
+  test("PACK-16: refresh preserves toggles and notes, and an explicit preset replaces toggles", async () => {
+    await withFixture(async ({ root, file }) => {
+      const files = (await fs.readdir(bundle)).filter((name) => name.endsWith(".mdc"));
+      const before = "# Project\n\nProject notes.\n\n";
+      const after = "\nMore notes.\n";
+      await writeFile(file, before.trimEnd());
+      await installRulesIntoAgentsMd(root, bundle, files, "npm test", { preset: "Balanced" });
+      await fs.appendFile(file, after, "utf8");
+      await setRuleEnabledInAgentsMd(root, bundle, "code.mdc", false, "npm test");
+      await setRuleEnabledInAgentsMd(root, bundle, "markdown.mdc", true, "npm test");
+      await installRulesIntoAgentsMd(root, bundle, files, "npm test", {});
+
+      let parsed = parseAgentsMd(await fs.readFile(file, "utf8"));
+      assert.equal(parsed.before, before);
+      assert.equal(parsed.after, after);
+      assert.deepEqual(parsed.rules.filter((rule) => rule.enabled).map((rule) => rule.id).sort(),
+        [...balanced.filter((id) => id !== "code"), "markdown"].sort());
+
+      await installRulesIntoAgentsMd(root, bundle, files, "npm test", { preset: "Minimal" });
+      parsed = parseAgentsMd(await fs.readFile(file, "utf8"));
+      assert.equal(parsed.before, before);
+      assert.equal(parsed.after, after);
+      assert.deepEqual(parsed.rules.filter((rule) => rule.enabled).map((rule) => rule.id).sort(), [...minimal].sort());
+    });
+  });
+});
+
 describe("parseAgentsMd", () => {
   test("returns null when the file has no managed block", () => {
     assert.equal(parseAgentsMd("# Just a project\n"), null);
@@ -571,6 +634,130 @@ describe("rule file error handling", () => {
       const text = await fs.readFile(file, "utf8");
       assert.ok(text.startsWith(AGENTS_MD_BLOCK_START));
       assert.equal(parseAgentsMd(text).rules.length, RULE_FILES.length);
+    });
+  });
+});
+
+describe("legacy agent mode migration", () => {
+  function legacyBlock(mode) {
+    return [
+      `<!-- ai-rulebook:${mode}:start -->`,
+      "Obsolete mode instructions.",
+      `<!-- ai-rulebook:${mode}:end -->`,
+      "",
+    ].join("\n");
+  }
+
+  for (const mode of ["subagent-mode", "parallel-mode"]) {
+    for (const operation of ["refresh", "preset", "toggle", "remove"]) {
+      test(`PACK-17: ${operation} migrates ${mode} and preserves surrounding notes`, async () => {
+        await withFixture(async ({ root, file }) => {
+          const bundle = path.resolve("bundled/ai-rules");
+          const files = (await fs.readdir(bundle)).filter((name) => name.endsWith(".mdc"));
+          await installRulesIntoAgentsMd(root, bundle, files, null, { preset: "Balanced" });
+          await setRuleEnabledInAgentsMd(root, bundle, "code.mdc", false, null);
+          const installed = (await fs.readFile(file, "utf8")).slice("# AGENTS.md\n\n".length);
+          const before = "# Project\n\nFirst note.\n";
+          const middle = "Another note.\n\n";
+          const example = "\nExample:\n\n```md\n" + legacyBlock(mode) + "```\n";
+          const after = "\nLast note.\n" + example;
+          const input = before + legacyBlock(mode) + middle + installed + after
+            + legacyBlock(mode === "parallel-mode" ? "subagent-mode" : "parallel-mode");
+          const crlf = (text) => text.replaceAll("\n", "\r\n");
+          await writeFile(file, crlf(input));
+
+          const update = async () => {
+            if (operation === "refresh") {
+              await installRulesIntoAgentsMd(root, bundle, files, null);
+            } else if (operation === "preset") {
+              await installRulesIntoAgentsMd(root, bundle, files, null, { preset: "Minimal" });
+            } else if (operation === "toggle") {
+              await setRuleEnabledInAgentsMd(root, bundle, "docs.mdc", false, null);
+            } else {
+              await removeRulesBlockFromAgentsMd(root);
+            }
+          };
+          await update();
+          const result = await fs.readFile(file, "utf8");
+          assert.equal(result.split("Obsolete mode instructions.").length, 2, "only fenced example remains");
+          assert.ok(result.startsWith(crlf(before + middle)), result);
+          assert.ok(result.endsWith(crlf("Last note.\n" + example)), result);
+          if (operation === "remove") {
+            assert.equal(await hasRulesBlock(root), false);
+          } else {
+            assert.equal(await isRuleEnabledInAgentsMd(root, "code.mdc"), operation === "preset");
+            if (operation === "toggle") {
+              assert.equal(await isRuleEnabledInAgentsMd(root, "docs.mdc"), false);
+            }
+          }
+          await update();
+          assert.equal(await fs.readFile(file, "utf8"), result);
+        });
+      });
+    }
+  }
+
+  for (const inline of ["", "```example```\n"]) {
+    test(`PACK-17: preserves fenced examples after ${inline ? "inline code" : "plain text"}`, async () => {
+      await withFixture(async ({ root, file, bundle }) => {
+        const example = "# Project\n" + inline + "```\n" + AGENTS_MD_BLOCK_START + "\n"
+          + section("code", "Example") + AGENTS_MD_BLOCK_END + "\n"
+          + legacyBlock("parallel-mode") + "```\n";
+        await writeFile(file, example + legacyBlock("subagent-mode"));
+        await installRulesIntoAgentsMd(root, bundle, RULE_FILES, null);
+        const result = await fs.readFile(file, "utf8");
+        assert.ok(result.startsWith(example));
+        assert.ok(ruleSectionLine(result, "code.mdc") >= example.split("\n").length);
+        await removeRulesBlockFromAgentsMd(root);
+        assert.equal(await fs.readFile(file, "utf8"), example);
+      });
+    });
+  }
+
+  test("PACK-17: never appends a hidden pack inside an unclosed example", async () => {
+    await withFixture(async ({ root, file, bundle }) => {
+      const original = legacyBlock("parallel-mode") + "# Notes\n\n~~~md\n";
+      await writeFile(file, original);
+      await assert.rejects(installRulesIntoAgentsMd(root, bundle, RULE_FILES, null), /unclosed code fence/);
+      assert.equal(await fs.readFile(file, "utf8"), original);
+    });
+  });
+
+  test("PACK-17: refuses malformed pack markers before migrating legacy mode blocks", async () => {
+    await withFixture(async ({ root, file, bundle }) => {
+      const start = AGENTS_MD_BLOCK_START;
+      const end = AGENTS_MD_BLOCK_END;
+      const modeStart = "<!-- ai-rulebook:parallel-mode:start -->";
+      const modeEnd = "<!-- ai-rulebook:parallel-mode:end -->";
+      const malformedPacks = [
+        [modeStart],
+        [modeEnd],
+        [modeStart, modeEnd + " ", "Keep these notes", modeEnd],
+        [modeStart, modeEnd, modeStart, modeEnd],
+        [modeStart, modeStart, modeEnd, modeEnd],
+        [modeStart, "<!-- ai-rulebook:subagent-mode:start -->", modeEnd],
+        [start, modeStart, modeEnd, end],
+        [start],
+        [end],
+        [start, end, start, end],
+        [start, start, end, end],
+        [start, modeStart, end, modeEnd],
+        [modeStart, start, modeEnd, end],
+      ];
+      for (const markers of malformedPacks) {
+        const original = "# Project\n\n" + legacyBlock("subagent-mode") + markers.join("\n") + "\n";
+        await writeFile(file, original);
+        const updates = [
+          () => installRulesIntoAgentsMd(root, bundle, RULE_FILES, null),
+          () => setRuleEnabledInAgentsMd(root, bundle, "code.mdc", false, null),
+          () => setAllRulesEnabledInAgentsMd(root, bundle, RULE_FILES, false, null),
+          () => removeRulesBlockFromAgentsMd(root),
+        ];
+        for (const update of updates) {
+          await assert.rejects(update, undefined, markers.join("\n"));
+          assert.equal(await fs.readFile(file, "utf8"), original);
+        }
+      }
     });
   });
 });

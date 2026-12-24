@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { stripCursorFrontmatter, type TestCommand } from "./rulesOperations";
 import { assertContainedPath, isSafeManifestEntry } from "./safePaths";
+import { unfencedLineIndexes } from "./claudeMd";
 import { renderRuleBody } from "./testCommand";
 
 /**
@@ -75,9 +76,23 @@ export type ParsedAgentsMd = {
   rules: AgentsMdRule[];
 };
 
+export type RulePreset = "Minimal" | "Balanced" | "Strict";
+
+export function presetEnabled(preset: RulePreset, id: string): boolean {
+  if (preset === "Minimal") {
+    return ["scope", "code", "git", "tests"].includes(id);
+  }
+  if (preset === "Balanced") {
+    return !["markdown", "dependencies", "requirements", "reporting"].includes(id);
+  }
+  return true;
+}
+
 export type InstallOptions = {
   /** Re-enable every rule instead of keeping the state recorded in the block. */
   enableAll?: boolean;
+  /** Apply a preset to every rule instead of preserving previous state. */
+  preset?: RulePreset;
 };
 
 export function agentsMdPath(workspaceRoot: string): string {
@@ -172,13 +187,15 @@ export function parseAgentsMd(text: string): ParsedAgentsMd | null {
   const isMarker = (line: string, marker: string) => line.replace(/\r$/, "") === marker;
   const startIndexes: number[] = [];
   const endIndexes: number[] = [];
-  lines.forEach((line, index) => {
+  const unfenced = new Set(unfencedLineIndexes(lines));
+  for (const index of unfenced) {
+    const line = lines[index];
     if (isMarker(line, AGENTS_MD_BLOCK_START)) {
       startIndexes.push(index);
     } else if (isMarker(line, AGENTS_MD_BLOCK_END)) {
       endIndexes.push(index);
     }
-  });
+  }
   if (startIndexes.length === 0 && endIndexes.length === 0) {
     return null;
   }
@@ -206,8 +223,8 @@ export function parseAgentsMd(text: string): ParsedAgentsMd | null {
   let open: { id: string; enabled: boolean; bodyLines: string[] } | null = null;
   for (let i = start + 1; i < end; i++) {
     const line = lines[i].replace(/\r$/, "");
-    const startMatch = RULE_START_PATTERN.exec(line);
-    const endMatch = RULE_END_PATTERN.exec(line);
+    const startMatch = unfenced.has(i) && RULE_START_PATTERN.exec(line);
+    const endMatch = unfenced.has(i) && RULE_END_PATTERN.exec(line);
     if (startMatch) {
       if (open) {
         throw new Error(
@@ -268,11 +285,18 @@ async function readAgentsMd(workspaceRoot: string): Promise<string | null> {
   }
 }
 
-async function readParsedAgentsMd(
+export async function readParsedAgentsMd(
   workspaceRoot: string
 ): Promise<{ text: string | null; parsed: ParsedAgentsMd | null }> {
   const text = await readAgentsMd(workspaceRoot);
   return { text, parsed: text === null ? null : parseAgentsMd(text) };
+}
+
+/** Migrate inside the mutation queue so cleanup and the requested edit share one write. */
+async function readForMutation(workspaceRoot: string) {
+  const original = await readAgentsMd(workspaceRoot);
+  const text = original === null ? null : stripLegacyModes(original);
+  return { original, text, parsed: text === null ? null : parseAgentsMd(text) };
 }
 
 async function writeAgentsMd(workspaceRoot: string, text: string): Promise<void> {
@@ -305,8 +329,8 @@ function composeFile(
 
 /**
  * Installs (or refreshes) the rule pack block. Rules already in the block keep
- * their enabled/disabled state unless `enableAll` is set; rules the bundle no
- * longer ships are dropped; new rules start enabled. Every bundled rule is
+ * their enabled/disabled state unless `enableAll` or `preset` is set; rules the bundle no
+ * longer ships are dropped; new rules use Balanced defaults. Every bundled rule is
  * read before anything is written.
  */
 export async function installRulesIntoAgentsMd(
@@ -321,14 +345,22 @@ export async function installRulesIntoAgentsMd(
     for (const ruleFile of ruleFiles) {
       rendered.set(ruleFile, await renderBundledRule(bundleDir, ruleFile, testCommand));
     }
-    const { text, parsed } = await readParsedAgentsMd(workspaceRoot);
+    const { text, parsed } = await readForMutation(workspaceRoot);
     const previousState = new Map((parsed?.rules ?? []).map((rule) => [rule.id, rule.enabled]));
     const rules: AgentsMdRule[] = ruleFiles.map((ruleFile) => {
       const id = ruleId(ruleFile);
-      const enabled = options.enableAll ? true : previousState.get(id) ?? true;
+      const enabled = options.enableAll
+        ? true
+        : options.preset
+          ? presetEnabled(options.preset, id)
+          : previousState.get(id) ?? presetEnabled("Balanced", id);
       return { id, enabled, body: enabled ? rendered.get(ruleFile) ?? "" : "" };
     });
-    await writeAgentsMd(workspaceRoot, composeFile(text, parsed, renderBlock(rules)));
+    const updated = composeFile(text, parsed, renderBlock(rules));
+    if (!parsed && !parseAgentsMd(updated)) {
+      throw new Error(`Cannot install in ${AGENTS_MD} inside an unclosed code fence.`);
+    }
+    await writeAgentsMd(workspaceRoot, updated);
     return { created: text === null };
   });
 }
@@ -370,7 +402,7 @@ async function updateRules(
     for (const ruleFile of changes.keys()) {
       assertSafeRuleFile(ruleFile);
     }
-    const { text, parsed } = await readParsedAgentsMd(workspaceRoot);
+    const { original, parsed } = await readForMutation(workspaceRoot);
     if (!parsed) {
       throw new Error(
         `The rule pack is not installed in ${AGENTS_MD} yet. Run "AI Rulebook: Install / update rule pack" first.`
@@ -389,7 +421,7 @@ async function updateRules(
       }
     }
     const updated = parsed.before + renderBlock(rules) + parsed.after;
-    if (updated !== text) {
+    if (updated !== original) {
       await writeAgentsMd(workspaceRoot, updated);
     }
   });
@@ -434,14 +466,15 @@ async function writeRemainderOrDelete(
   beforeBlock: string,
   afterBlock: string
 ): Promise<{ removed: true; deletedFile: boolean }> {
+  const eol = beforeBlock.includes("\r\n") || afterBlock.includes("\r\n") ? "\r\n" : "\n";
   const before = beforeBlock.trimEnd();
   const after = afterBlock.replace(/^(\r?\n)+/, "");
-  const remainder = [before, after].filter((part) => part.trim() !== "").join("\n\n");
+  const remainder = [before, after].filter((part) => part.trim() !== "").join(eol + eol);
   if (remainder.trim() === "" || remainder.trim() === DEFAULT_TITLE) {
     await fs.rm(agentsMdPath(workspaceRoot), { force: true });
     return { removed: true, deletedFile: true };
   }
-  await writeAgentsMd(workspaceRoot, remainder.endsWith("\n") ? remainder : `${remainder}\n`);
+  await writeAgentsMd(workspaceRoot, remainder.endsWith("\n") ? remainder : `${remainder}${eol}`);
   return { removed: true, deletedFile: false };
 }
 
@@ -450,153 +483,73 @@ export async function removeRulesBlockFromAgentsMd(
   workspaceRoot: string
 ): Promise<{ removed: boolean; deletedFile: boolean }> {
   return withWorkspaceMutation(workspaceRoot, async () => {
-    const { parsed } = await readParsedAgentsMd(workspaceRoot);
+    const { original, text, parsed } = await readForMutation(workspaceRoot);
     if (!parsed) {
+      if (text !== null && text !== original) {
+        return writeRemainderOrDelete(workspaceRoot, text, "");
+      }
       return { removed: false, deletedFile: false };
     }
     return writeRemainderOrDelete(workspaceRoot, parsed.before, parsed.after);
   });
 }
 
-/**
- * An opt-in feature's own block, kept outside the rule pack block so the
- * pack's install, toggles, and removal never touch it (and the reverse). It
- * shares the pack's mutation queue because both rewrite the same file.
- */
-export type ExtraBlockMarkers = {
-  /** Whole-line start marker, distinct from `AGENTS_MD_BLOCK_START`. */
-  start: string;
-  end: string;
-  /** Name used in error messages, e.g. `ai-rulebook:subagent-mode`. */
-  label: string;
-};
-
-/**
- * Locates an extra block. Returns `null` when there is none and throws on a
- * damaged one, mirroring `parseAgentsMd`.
- */
-export function findExtraBlock(
-  text: string,
-  markers: ExtraBlockMarkers
-): { before: string; after: string } | null {
+/** Retire only complete, non-overlapping mode blocks outside Markdown examples. */
+export function stripLegacyModes(text: string): string {
+  if (!text.includes("-mode:")) {
+    return text;
+  }
   const lines = text.split("\n");
-  const indexesOf = (marker: string) =>
-    lines.flatMap((line, index) => (line.replace(/\r$/, "") === marker ? [index] : []));
-  const starts = indexesOf(markers.start);
-  const ends = indexesOf(markers.end);
-  if (starts.length === 0 && ends.length === 0) {
-    return null;
-  }
-  if (starts.length !== 1 || ends.length !== 1 || ends[0] < starts[0]) {
-    throw new Error(
-      `${AGENTS_MD} has damaged ${markers.label} markers: expected one "${markers.start}" line followed by one "${markers.end}" line.`
-    );
-  }
-  const before = lines.slice(0, starts[0]).join("\n") + (starts[0] > 0 ? "\n" : "");
-  return { before, after: lines.slice(ends[0] + 1).join("\n") };
-}
-
-export async function hasExtraBlock(
-  workspaceRoot: string,
-  markers: ExtraBlockMarkers
-): Promise<boolean> {
-  const text = await readAgentsMd(workspaceRoot);
-  return text !== null && findExtraBlock(text, markers) !== null;
-}
-
-/** An extra block that must not be present when another one is written. */
-export type ExtraBlockConflict = {
-  markers: ExtraBlockMarkers;
-  /** Error message thrown when the conflicting block is present. */
-  message: string;
-};
-
-/**
- * Writes or replaces an extra block; `body` goes between the two markers.
- * Throws without writing when any `conflicts` block is present; the check runs
- * inside the mutation queue so a concurrent enable cannot slip past it.
- */
-export async function writeExtraBlockInAgentsMd(
-  workspaceRoot: string,
-  markers: ExtraBlockMarkers,
-  body: string,
-  conflicts: readonly ExtraBlockConflict[] = []
-): Promise<{ created: boolean }> {
-  return withWorkspaceMutation(workspaceRoot, async () => {
-    const text = await readAgentsMd(workspaceRoot);
-    for (const conflict of conflicts) {
-      if (text !== null && findExtraBlock(text, conflict.markers) !== null) {
-        throw new Error(conflict.message);
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  let open: string | undefined;
+  let next = 0;
+  let inPack = false;
+  for (const index of unfencedLineIndexes(lines)) {
+    const line = lines[index].replace(/\r$/, "");
+    if (line === AGENTS_MD_BLOCK_START || line === AGENTS_MD_BLOCK_END) {
+      if (open) {
+        throw new Error(`${AGENTS_MD} has damaged ${open} markers overlapping the rule pack.`);
       }
+      inPack = line === AGENTS_MD_BLOCK_START;
     }
-    const found = text === null ? null : findExtraBlock(text, markers);
-    const block = `${markers.start}\n\n${body.trim()}\n\n${markers.end}\n`;
-    await writeAgentsMd(workspaceRoot, composeFile(text, found, block));
-    return { created: text === null };
-  });
-}
-
-/**
- * Removes every `remove` block and then, when `write` is given, writes or
- * replaces that block, all in one queued read-modify-write so no other
- * operation sees the file in between. Damaged markers fail before anything is
- * written. With no `write`, an emptied file is deleted under the rule pack's
- * removal rules.
- */
-export async function replaceExtraBlocksInAgentsMd(
-  workspaceRoot: string,
-  remove: readonly ExtraBlockMarkers[],
-  write: { markers: ExtraBlockMarkers; body: string } | null
-): Promise<{ removed: ExtraBlockMarkers[]; created: boolean; deletedFile: boolean }> {
-  return withWorkspaceMutation(workspaceRoot, async () => {
-    const original = await readAgentsMd(workspaceRoot);
-    let text = original;
-    const removed: ExtraBlockMarkers[] = [];
-    for (const markers of remove) {
-      const found = text === null ? null : findExtraBlock(text, markers);
-      if (!found) {
-        continue;
+    const marker = /^<!-- ai-rulebook:((?:subagent|parallel)-mode):(start|end) -->$/.exec(line);
+    if (!marker) {
+      if (/^\s*<!--\s*ai-rulebook:(?:subagent|parallel)-mode:/.test(line)) {
+        throw new Error(`${AGENTS_MD} has a damaged mode marker at line ${index + 1}.`);
       }
-      removed.push(markers);
-      // Rejoin without the block, matching how a single removal joins the halves.
-      const before = found.before.trimEnd();
-      const after = found.after.replace(/^(\r?\n)+/, "");
-      text = [before, after].filter((part) => part.trim() !== "").join("\n\n");
-      text = text === "" ? "" : `${text.replace(/\n*$/, "")}\n`;
+      continue;
     }
-    if (write) {
-      const found = text === null ? null : findExtraBlock(text, write.markers);
-      const block = `${write.markers.start}\n\n${write.body.trim()}\n\n${write.markers.end}\n`;
-      await writeAgentsMd(workspaceRoot, composeFile(text, found, block));
-      return { removed, created: original === null, deletedFile: false };
+    const [, mode, boundary] = marker;
+    if (inPack || (boundary === "start" ? open || seen.has(mode) : open !== mode)) {
+      throw new Error(`${AGENTS_MD} has damaged ai-rulebook:${mode} markers at line ${index + 1}.`);
     }
-    if (removed.length === 0 || text === null) {
-      return { removed, created: false, deletedFile: false };
+    if (boundary === "start") {
+      if (index > next) {
+        kept.push(lines.slice(next, index).join("\n") + "\n");
+      }
+      open = mode;
+      seen.add(mode);
+    } else {
+      open = undefined;
+      next = index + 1;
     }
-    const { deletedFile } = await writeRemainderOrDelete(workspaceRoot, text, "");
-    return { removed, created: false, deletedFile };
-  });
-}
-
-export async function removeExtraBlockFromAgentsMd(
-  workspaceRoot: string,
-  markers: ExtraBlockMarkers
-): Promise<{ removed: boolean; deletedFile: boolean }> {
-  return withWorkspaceMutation(workspaceRoot, async () => {
-    const text = await readAgentsMd(workspaceRoot);
-    const found = text === null ? null : findExtraBlock(text, markers);
-    if (!found) {
-      return { removed: false, deletedFile: false };
-    }
-    return writeRemainderOrDelete(workspaceRoot, found.before, found.after);
-  });
+  }
+  if (open) {
+    throw new Error(`${AGENTS_MD} has damaged ai-rulebook:${open} markers. Missing end marker.`);
+  }
+  if (!next) {
+    return text;
+  }
+  kept.push(lines.slice(next).join("\n"));
+  return kept.join("");
 }
 
 /** Zero-based line of the rule's start marker in `text`, or `null`. */
 export function ruleSectionLine(text: string, ruleFile: string): number | null {
   const id = ruleId(ruleFile);
   const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
+  for (const i of unfencedLineIndexes(lines)) {
     const match = RULE_START_PATTERN.exec(lines[i].replace(/\r$/, ""));
     if (match && match[1] === id) {
       return i;

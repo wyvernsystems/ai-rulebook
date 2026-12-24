@@ -1,0 +1,9 @@
+---
+description: Requirements guidance
+alwaysApply: true
+---
+
+# Requirements
+
+- Put new requirements in `docs/requirements/<feature>.md` and index them in `docs/requirements/README.md`.
+- Include purpose, testable requirements with stable IDs, exclusions and links to code and tests. Reference IDs in covering tests.

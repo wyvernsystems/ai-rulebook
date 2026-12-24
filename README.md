@@ -1,10 +1,8 @@
 # AI Rulebook
 
 AI Rulebook is a VS Code extension that installs a small set of always-on
-engineering rules for AI coding agents into your project's `AGENTS.md`. Seven
-topic rules cover scope, code reuse, testing, docs, Markdown, Git, and
-on-request code review. A
-sidebar lets you turn each rule on and off, and every toggle edits that
+engineering rules for AI coding agents into your project's `AGENTS.md`. Eleven topic rules cover engineering practices, with three presets
+for different project needs. A sidebar lets you turn each rule on and off, and every toggle edits that
 rule's section of `AGENTS.md` in place.
 
 The same file can be used by Cursor, Cline, opencode, Windsurf, and supported
@@ -79,7 +77,12 @@ the section `disabled`; enabling it writes the text back from the bundle.
 A disabled rule is removed from this block rather than commented out; copies in other files
 and instructions already loaded into an agent session are unaffected.
 Re-running install refreshes the wording of every section and keeps each
-rule's on / off state.
+rule's on / off state. Fresh installs and newly introduced rule IDs use
+the Balanced preset's defaults.
+
+Install / update, applying a preset, toggling rules, and removing the pack
+also remove any well-formed legacy agent mode blocks together. Malformed
+legacy markers block these writes until repaired.
 
 Install also makes sure `CLAUDE.md` imports `AGENTS.md`, creating the file
 with the line `@AGENTS.md` when it is missing and appending the line when there is no detected
@@ -90,29 +93,27 @@ The extension does not replace your existing `CLAUDE.md` instructions.
 
 The commands below are available from the command palette
 (`Ctrl/Cmd+Shift+P`) under **AI Rulebook**. The sidebar toolbar provides
-refresh, install, remove, legacy cleanup, agent mode selection, status, and whole-pack toggles; use its
+refresh, install, remove, legacy cleanup, status, and whole-pack toggles; use its
 checkboxes or the palette for individual rules.
 
 | Command | What it does |
 | --- | --- |
-| **Install / update rule pack** | Writes or refreshes the managed block in `AGENTS.md` and the `@AGENTS.md` import in `CLAUDE.md`, in every open folder. Rules you turned off stay off. |
+| **Install / update rule pack** | Writes or refreshes the managed block in `AGENTS.md` and the `@AGENTS.md` import in `CLAUDE.md`, in every open folder. Existing rule flags are preserved. |
+| **Apply rule preset…** | Chooses Minimal, Balanced, or Strict and replaces the first folder's rule flags, installing the pack if needed. |
+| **Edit project context** | Opens the first folder's installed `AGENTS.md` at the end so you can add project-specific instructions outside the managed markers. |
 | **Enable all rules (workspace)** | Writes every rule's text back into `AGENTS.md`. |
 | **Disable all rules (workspace)** | Removes every rule's text from `AGENTS.md`, keeping the empty sections. |
 | **Enable one rule…** | Picks a rule from a list and writes its section. |
 | **Disable one rule…** | Picks a rule from a list and empties its section. |
 | **Remove rule pack** | Deletes the managed block from `AGENTS.md` in every open folder after a confirmation. `AGENTS.md` is deleted when empty or only its default title remains; otherwise user text remains. Import cleanup runs only when `AGENTS.md` is deleted. |
 | **Remove legacy per-tool rule folders…** | Deletes the folders earlier releases generated (`.cursor/rules/ai-rules/`, `.clinerules/ai-rules/`, `.opencode/rules/ai-rules/` plus its `/ai-rulebook` command, `.claude/rules/ai-rules/`, `.windsurf/rules/ai-rules/`, `.github/instructions/ai-rules/`) after a confirmation. |
-| **Enable token-efficient subagent mode** | Off by default. Writes or refreshes the mode's own block in `AGENTS.md` (and the `@AGENTS.md` import in `CLAUDE.md`) in every open folder. It writes no other files. See [Token-efficient subagent mode](#token-efficient-subagent-mode). |
-| **Disable token-efficient subagent mode** | Removes that block from `AGENTS.md` in every open folder. |
-| **Enable fast parallel agent mode** | Off by default. Writes or refreshes the mode's own block in `AGENTS.md` (and the `@AGENTS.md` import in `CLAUDE.md`) in every open folder. It writes no other files and cannot be enabled while token-efficient subagent mode is on (the error points to **Select agent mode…**). See [Fast parallel agent mode](#fast-parallel-agent-mode). |
-| **Disable fast parallel agent mode** | Removes that block from `AGENTS.md` in every open folder. |
-| **Select agent mode…** | Opens a quick pick with Off, Token-efficient subagent mode, and Fast parallel agent mode, marking the current one (read from the first folder). It switches every open folder in one step: it removes the other mode's block and writes the chosen one in a single write, so you do not have to disable one mode before enabling the other. Off removes the mode blocks (and deletes `AGENTS.md` and its `CLAUDE.md` import when nothing else remains). |
-| **Show rule pack status** | Focuses the sidebar and writes the on / off state of each rule, of subagent mode, and of fast parallel agent mode to the **AI Rulebook** output channel. If both mode blocks are present it adds a warning line. |
+| **Show rule pack status** | Focuses the sidebar and writes the on / off state of each rule to the **AI Rulebook** output channel. |
 | **Refresh sidebar** | Re-reads `AGENTS.md` and repaints the sidebar and status bar. |
 
-Install, remove, the legacy-folder cleanup, and the agent mode commands
-(including **Select agent mode…**) apply to every open workspace folder. The four enable / disable mode commands stay in the command palette; the sidebar toolbar has the single **Select agent mode…** entry. The sidebar, the status bar, and the rule toggles read and edit the
-first workspace folder's `AGENTS.md`.
+Install, remove, and the legacy-folder cleanup apply to every open workspace
+folder. The sidebar, the status bar, and the rule toggles read and edit the
+first workspace folder's `AGENTS.md`. The preset and project context commands
+also use that folder.
 
 Selecting a rule's name in the sidebar opens `AGENTS.md` at that rule's
 section via **Open rule file**, which is hidden from the command palette.
@@ -126,188 +127,66 @@ normalize blank lines around the former block.
 
 ## The rules
 
-- **`scope.mdc`** — inspect relevant code and commands, complete and verify
-  the task, resolve routine choices autonomously, keep changes in scope,
-  and follow conventions without overriding safety or verification. Agents
-  also fix small, local, check-verified defects they find along the way
-  (bugs, dead code, stale docs, broken tests) and list them under an "Also
-  fixed" heading, fixing small bugs rather than reporting them; only
-  larger, interface-changing, or behavior-changing fixes are reported.
-  Before changing code that is hard to change or test, agents refactor it
-  first without changing behavior, with checks passing before and after:
-  small refactors inside the touched code go ahead, larger ones (beyond
-  those files, public interfaces, module moves, migrations) are proposed
-  and wait for your approval.
-  Every task ends with a report under fixed headings: Changed, Also fixed,
-  Checks, Not done.
-- **`code.mdc`** — reuse helpers, validate input where it enters, protect
-  secrets, preserve error causes with actionable context, and check
-  dependency maintenance and compatibility.
-- **`tests.mdc`** — never report an unrun check as passing or weaken a check
-  to pass, test observable behavior at the appropriate level,
-  reproduce bugs with regression tests when feasible, build and test only
-  the changed code and its dependents (reusing incremental builds and
-  caches) while iterating, widen to the full suite for shared or
-  cross-cutting changes, run the full suite plus lint/type checks before a
-  release or deploy, recommend a suitable linter when absent and add
-  it only when requested or approved, and inspect the final diff.
-- **`docs.mdc`** — update documentation made inaccurate by the change,
-  follow the project's layout, add user-facing release notes when appropriate,
-  and create documentation only when requested or needed to explain changed
-  behavior. Documentation is written densely for a reader who acts on it
-  (human or agent), with one fact in one place, and agent-instruction files
-  are kept shortest. A new document goes at the repository root only when a
-  tool reads it there by name (`README.md`, `LICENSE`, `CHANGELOG.md`,
-  `AGENTS.md`, `CLAUDE.md`); new community files go in `.github/` and
-  everything else in the docs folder (`docs/` by default). Existing documents
-  are never moved unless you ask. New requirements get one file per feature
-  in `docs/requirements/`, listed in an index, with stable IDs (`AUTH-1`)
-  that the covering tests name; existing requirements are restructured only
-  when you ask.
-- **`markdown.mdc`** — one H1, no skipped heading levels, `-` bullets,
-  language-tagged code fences, inline code for paths and commands, relative
-  links.
-- **`git.mdc`** — preserve existing work; no commits, pushes, or branches
-  unless asked; stage only your changes (the task and its "Also fixed"
-  items), inspect the staged diff, and never rewrite pushed history unless
-  the user names the operation.
-- **`review.mdc`** — applies only when you explicitly ask for a full code
-  review. Covers unpushed changes (or a range you name) in passes for bugs,
-  security, dead code, duplication and structure, improvements, tests, and
-  docs, fixing as it goes, and reports licensing concerns without fixing
-  them. Runs tests, lint, and type checks, reports changes by pass, then commits and
-  pushes (asking for the review is the request to do so unless you say
-  otherwise) and never force-pushes.
+| Preset | Enabled rules |
+| --- | --- |
+| Minimal | `code.mdc`, `scope.mdc`, `tests.mdc`, `git.mdc` |
+| Balanced (default) | Minimal plus `build.mdc`, `docs.mdc`, `review.mdc` |
+| Strict | Balanced plus `requirements.mdc`, `dependencies.mdc`, `markdown.mdc`, `reporting.mdc` |
 
-The rules are authored as Cursor `.mdc` files in `bundled/ai-rules/`. On the
-way into `AGENTS.md` the frontmatter is dropped and each rule's heading is
-nested one level under the file's own title. `AGENTS.md` has no per-file
-frontmatter scoping for these sections, so the Markdown rule is loaded with
-the pack; its text still limits its guidance to editing Markdown files.
+Select the **Rule preset** sidebar row or run **Apply rule preset…** to
+replace the enabled-rule selection. The row displays the matching preset
+or Custom. It includes a rough token estimate for the whole
+`AGENTS.md` (character count divided by four, rounded up). Enabled-rule
+tooltips estimate tokens for that rule's body.
 
-`tests.mdc` names your project's own test command. On install the extension
-detects it from a `package.json` `test` script (using the lockfile to pick
-`npm`, `pnpm`, `yarn`, or `bun`), `Cargo.toml`, `go.mod`, pytest
-configuration, or a `test` target in a `Makefile`. When nothing is
-conclusive the rule says "the project's test command" instead of guessing.
+- `code.mdc` - reuse code, validate external input, preserve error causes,
+  and protect secrets.
+- `scope.mdc` - make the smallest complete change, preserve existing work,
+  and resolve routine choices independently.
+- `tests.mdc` - verify changed behavior with relevant tests and honest results.
+- `git.mdc` - preserve user changes and perform Git publication operations
+  only when asked.
+- `build.mdc` - Development performance: limit the growth of heavy dependencies,
+  prefer focused incremental checks, and measure compilation, linking and test costs.
+- `docs.mdc` - update affected documentation and user-visible release notes.
+- `review.mdc` - review on request and report findings. Fix findings only
+  when asked, and commit or push only with explicit authorization.
+- `requirements.mdc` - document testable requirements with stable IDs.
+- `dependencies.mdc` - prefer existing dependencies and assess new ones.
+- `markdown.mdc` - follow consistent Markdown structure and conventions.
+- `reporting.mdc` - report changes, incidental fixes, checks, and outstanding work.
 
-## Token-efficient subagent mode
+The extension loads rules from `bundled/ai-rules/`, drops their frontmatter,
+and nests their headings in `AGENTS.md`. Rules honor their own stated
+scope, including the Markdown rule.
 
-This optional mode tells an agent to spend its expensive session model on
-judgment only (reading the request, planning, writing specs, the final
-report) and to delegate searching, editing, and check runs to subagents on
-cheaper models. It is **off by default** and is not part of the seven-rule
-pack: installing, toggling, or removing the pack never touches it, and
-**Enable all rules** does not turn it on.
+The test command is detected on install from a `package.json` test
+script (using the lockfile to pick npm, pnpm, yarn, or bun), `Cargo.toml`,
+`go.mod`, pytest configuration, or a Makefile test target. Otherwise the
+rule refers to the project's test command.
 
-**Enable token-efficient subagent mode** writes one block into `AGENTS.md`
-in every open folder, between `<!-- ai-rulebook:subagent-mode:start -->` and
-`<!-- ai-rulebook:subagent-mode:end -->`, and makes sure `CLAUDE.md` imports
-`AGENTS.md`. That is all it writes: no `.claude/`, `.codex/`, `.cursor/`, or
-other per-tool folders, and no tool settings. Run it again to refresh the
-wording and the detected test command. **Disable token-efficient subagent
-mode** removes the block, and deletes `AGENTS.md` (and its `CLAUDE.md`
-import) only when nothing else is left in it.
+## Project context
 
-The text is written for any tool that reads `AGENTS.md` and has subagents,
-including Claude Code, ChatGPT / Codex, Cursor, opencode, and GitHub Copilot.
-It relies on the orchestrating model to follow it:
+The **Edit project context** sidebar row follows **Rule preset**. Use it to
+append project notes to the installed
+`AGENTS.md` outside the managed markers. Updates and preset changes preserve
+those notes. Keep them concise and specific to the repository.
 
-- **Model tiers, not model names.** Work is assigned to a fast, standard, or
-  deep tier, with examples from several vendors, so each tool uses its own
-  models. Tools without subagents are told to skip the section.
-- **Substitutes.** When a tier's model is not offered, blocked by policy,
-  failing, or rate-limited, the agent substitutes in a fixed order: fast
-  falls back to standard and then the session model, standard to the session
-  model, deep to the session model or standard at high effort. It never picks
-  a model more expensive than the session model, tells you once, and keeps
-  the substitute for the rest of the session.
-- **Delegate contracts.** The block states what an implementer, test runner,
-  and reviewer must do and how each replies, so no agent definition files
-  are needed.
-- **No retry loops.** When a delegate's edit is wrong or its check fails,
-  the orchestrator fixes it itself. An incomplete spec is resent once, and
-  the same change never gets a third delegate.
-- **Accuracy checks.** High-risk diffs (concurrency, security, auth,
-  credentials, persistence, migrations) get one read-only review on the
-  strongest model after the checks pass, and the orchestrator reads the
-  final diff itself before reporting.
+For example, a Rust workspace could include the following build guidance.
 
-Because these are instructions rather than configuration, a tool only runs a
-subagent on a cheaper model when its spawn call lets the agent choose one
-(Claude Code's does). Where it does not, delegation still keeps file
-contents and command output out of the session context, which is the larger
-saving.
+```markdown
+## Rust workspace
 
-It cannot be on at the same time as [fast parallel agent
-mode](#fast-parallel-agent-mode), because the two pull in opposite
-directions: enabling either one fails while the other is on.
-
-## Fast parallel agent mode
-
-This optional mode tells an agent to finish sooner by splitting the work into
-units, running them at the same time, and then integrating and verifying the
-result itself. It is **off by default** and is not part of the seven-rule pack:
-installing, toggling, or removing the pack never touches it, and **Enable all
-rules** does not turn it on.
-
-It uses **more tokens** than working alone: it trades cost for wall-clock
-speed, the opposite of token-efficient subagent mode. It is not related to
-Claude Code's own `/fast` toggle, which speeds up the output of one model;
-the two can be used together.
-
-**Enable fast parallel agent mode** writes one block into `AGENTS.md` in every
-open folder, between `<!-- ai-rulebook:parallel-mode:start -->` and
-`<!-- ai-rulebook:parallel-mode:end -->`, and makes sure `CLAUDE.md` imports
-`AGENTS.md`. That is all it writes: no per-tool folders and no tool settings.
-Run it again to refresh the wording and the detected test command. **Disable
-fast parallel agent mode** removes the block, and deletes `AGENTS.md` (and its
-`CLAUDE.md` import) only when nothing else is left in it.
-
-The text is written for any tool that reads `AGENTS.md` and can run subagents
-in parallel; other tools are told to skip it. It relies on the orchestrating
-agent to follow it:
-
-- **Scale to the task.** A change in one file, or steps that each depend on
-  the last, is done directly without fan-out.
-- **Units by file ownership.** Every file that will change belongs to exactly
-  one unit, and a shared contract (names, signatures, types, paths,
-  behavior) is written before fan-out so units build to it. Ready units are
-  spawned in one message.
-- **No downgraded implementers.** Implementers get a model at least as capable
-  as their unit needs; smaller models are fine for searches and check runs.
-- **At most five units at once.** More units hit rate limits and make
-  integration harder than the time they save, so small related changes are
-  folded into one unit.
-- **No shared files.** Two units never edit the same file in the same
-  checkout: use git worktrees or run them in sequence.
-- **Fall back to working alone.** If splitting proves harder than the work,
-  or units keep waiting on each other, the agent stops spawning and finishes
-  the rest itself.
-- **Integrate and fix.** The orchestrator brings the units together, runs the
-  tests covering every unit's changes and their dependents (the full suite
-  when the Tests rule calls for it), plus lint and type checks, on the
-  combined result, and fixes
-  integration failures itself, with at most two repair rounds before it
-  reports what still fails. Worktree units are merged into the main checkout
-  one at a time: it reads each diff, applies it, checks it, resolves
-  conflicts against the contract without dropping either side, and removes
-  the worktree.
-- **One required review.** The combined diff gets one read-only review on the
-  strongest model, then the orchestrator reads the final diff itself.
-- **Delegate contracts.** The block states what an implementer, researcher,
-  and reviewer must do and how each replies.
-
-**Mutual exclusion.** The mode cannot be enabled while token-efficient
-subagent mode is on, and token-efficient subagent mode cannot be enabled
-while this mode is on. The enable command checks every open folder first; if
-any folder has the other mode, it shows an error naming **Select agent mode…**
-and the disable command, and writes nothing in any folder. **Select agent
-mode…** is the one-step way to switch.
-
-As with subagent mode, these are instructions rather than configuration: the
-mode cannot force parallelism or pick models, and it cannot guarantee that
-your tool supports git worktrees.
+- Run `cargo check -p <crate>` while iterating and `cargo test -p <crate> --lib`
+  for focused tests.
+- Use `cargo build --timings` to diagnose slow builds and
+  `cargo tree -e features -i <dependency>` to inspect feature activation.
+- `cargo check` skips final code generation. Build affected binaries before
+  claiming they link. Use `cargo test -p <crate> --test <target> --no-run`
+  to separate test compilation and linking from execution.
+- Keep heavy integrations out of shared crates. If linking dominates,
+  consider grouping related integration tests as modules of one test binary.
+```
 
 ## Just want the rules?
 
@@ -342,8 +221,9 @@ for prerequisites).
    activation if its block is missing and auto-install is enabled. Otherwise
    run **AI Rulebook: Install / update rule pack**. When auto-install skips a
    project for lack of agent evidence, it shows a one-time hint.
-3. Toggle rules with the **AI Rulebook** sidebar checkboxes or the
-   command-palette commands. Each toggle edits `AGENTS.md`.
+3. Select a preset or toggle individual rules with the **AI Rulebook**
+   sidebar checkboxes or command-palette commands. Each change edits
+   `AGENTS.md`. Use **Edit project context** for project-specific notes.
 4. Commit `AGENTS.md` and `CLAUDE.md` so teammates and terminal tools get
    the same rules.
 
@@ -378,8 +258,8 @@ are no longer written or updated. After installing this version:
 2. Run **AI Rulebook: Remove legacy per-tool rule folders…** to delete the
    old mirrors, and drop the `.opencode/rules/ai-rules/*.md` entry from your
    opencode config if you had one.
-3. Reapply any rules you previously disabled: the new block starts with all
-   bundled rules enabled and does not import state from the old folders.
+3. Reapply any rules you previously disabled: the new block starts with the
+   Balanced preset and does not import state from the old folders.
 
 ## Notes
 
@@ -394,14 +274,8 @@ are no longer written or updated. After installing this version:
   extension preserves it when updating an existing block and refuses to
   overwrite a block whose markers are damaged. Fix the markers manually;
   the removal command also requires a valid block.
-- A status bar item shows the enabled-rule count and the agent mode
-  (`AI 7/7 · parallel` or `AI 7/7 · subagent`; the tooltip names the mode);
-  click it to show the rule pack status. If both mode blocks are present
-  (a hand edit or merge), it shows a warning (`AI 7/7 · 2 modes`), the
-  sidebar **Agent mode** row shows the conflict, and the status output prints
-  a warning; pick a mode with **Select agent mode…** to fix it.
-- The sidebar has an **Agent mode** row after the rules showing Off, the
-  active mode, or `Conflict: more than one on`; selecting it opens the picker.
+- A status bar item shows the enabled-rule count (for example, `AI 7/11`);
+  click it to show the rule pack status.
 - The sidebar and status bar refresh after every command that edits
   `AGENTS.md` and automatically when each workspace folder's root `AGENTS.md`
   changes on disk (git pull, branch switch, hand edit). **Refresh sidebar**
@@ -454,24 +328,19 @@ ships in the VSIX. Only `.mdc` source files are accepted; `.mdc.disabled`
 files and other non-rule files are rejected. Run `npm run sync-bundled`
 after adding, removing, or editing a rule file to regenerate `bundled/manifest.json` and the standalone
 `bundled/standalone/AGENTS.md` and its README — commit changed generated
-files alongside the rule change. The subagent mode text lives in
-`bundled/subagent-mode/section.md` and the fast parallel agent mode text in
-`bundled/parallel-mode/section.md`; both are rendered the same way as a rule. Edit the standalone README template in
+files alongside the rule change. Edit the standalone README template in
 `scripts/build-standalone.mjs`, not the generated file.
 
 Source rules hold the `{{TEST_COMMAND}}` token verbatim; the extension
 substitutes the project's real command on the way into `AGENTS.md`. This
 repo's own `AGENTS.md` carries the rendered block as a dogfooded install;
 change a rule in `bundled/ai-rules/`, then re-run the install command to
-regenerate it. It also has token-efficient subagent mode enabled; after
-editing `bundled/subagent-mode/section.md`, re-run the enable command.
-Fast parallel agent mode is not enabled here, so its block is not dogfooded.
+regenerate it.
 
 Requirements are tracked per feature in [docs/requirements/](./docs/requirements/README.md).
 Cutting a release is documented in [docs/RELEASING.md](./docs/RELEASING.md).
 The repository's installed rule pack is in [AGENTS.md](./AGENTS.md); it
-contains only what the extension generates: the rule pack from a fresh
-install and the token-efficient subagent mode block.
+contains the managed rule pack.
 
 ## Limitations
 
@@ -483,15 +352,6 @@ install and the token-efficient subagent mode block.
 - File mutations are queued per workspace within one extension host. They
   are not coordinated across editor windows or with external writers; save
   pending edits before using rule commands.
-- Subagent mode is guidance only. It cannot pin a subagent's model, verify
-  that a model is available to your account, or stop an agent from doing the
-  work itself on the session model.
-- Fast parallel agent mode is guidance only. It cannot force an agent to run
-  work in parallel, pick the models it uses, or guarantee that your tool
-  supports git worktrees. It spends more tokens than working alone.
-- Token-efficient subagent mode and fast parallel agent mode are mutually
-  exclusive; enabling one fails while the other is on. Use **Select agent
-  mode…** to switch.
 - Removing a block does not turn off auto-install. To keep it removed on
   later activation, also disable `aiRules.autoInstallOnOpenWorkspace`.
 - The extension manages the rule text itself; it does not verify that code

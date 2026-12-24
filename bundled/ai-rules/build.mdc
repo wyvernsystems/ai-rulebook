@@ -1,0 +1,10 @@
+---
+description: Development performance
+alwaysApply: true
+---
+
+# Development performance
+
+- Keep rebuilds local. Before growing a shared package, check which targets must recompile. Isolate heavy dependencies and optional features.
+- Reuse incremental builds and test fixtures. Avoid redundant test binaries. Verify linking when affected.
+- For slow builds, measure compile, link and test times separately. Compare typical edit-to-test times before and after splitting packages.
